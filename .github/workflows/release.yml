@@ -15,14 +15,14 @@ name: Release
 # every suite leg in this run installs.
 #
 # Optional is the advisory board, which may be red without blocking anything.
-# The suite on every operating system, on each nightly worth asking about,
-# which is the latest Roc and the Roc the previous release recommends (the
-# second is skipped when it is the same one), from this checkout and from the
+# The suite on every operating system, on each Roc worth asking about, which
+# is the newest Roc release, the latest nightly and the nightly the previous
+# release recommends (the last is skipped when it is the latest), from this checkout and from the
 # drafted bundle the way a consumer will get it. Speed on the latest Roc and
 # speed on the recommended Roc are calls of their own because a red leg
 # reddens its whole call, and the compatible Roc is picked from those results:
-# the newest nightly that passed speed from both the checkout and the bundle,
-# preferring the latest. It is written into the notes' "Compatible with:"
+# the Roc release, and the newest nightly, that passed speed from both the
+# checkout and the bundle, preferring the latest. They are written into the notes' "Compatible with:"
 # line. When none passed, the notes say nothing is verified yet, and the daily
 # workflow fills the line in on the first green morning. The other backends
 # run for information only.
@@ -49,14 +49,14 @@ jobs:
 
   test:
     name: Required
-    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v4
 
   draft:
     name: Draft
     needs: test
     permissions:
       contents: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/draft-release.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/draft-release.yml@v4
 
   # The pin never moves after the tag, unlike the Roc line, which the daily
   # workflow keeps pushing forward.
@@ -81,12 +81,12 @@ jobs:
   # recommends, once, so every leg below tests the same pair.
   roc-versions:
     name: 'Optional: look up Roc versions'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
 
   latest-roc:
     name: 'Optional: latest Roc'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -97,7 +97,7 @@ jobs:
   latest-roc-other-backends:
     name: 'Optional: latest Roc, other backends'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -110,7 +110,7 @@ jobs:
     name: 'Optional: recommended Roc'
     needs: roc-versions
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -122,7 +122,7 @@ jobs:
     name: 'Optional: recommended Roc, other backends'
     needs: roc-versions
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -131,13 +131,37 @@ jobs:
       setup: .github/scripts/setup.sh
       teardown: .github/scripts/teardown.sh
 
+  roc-release:
+    name: 'Optional: Roc release'
+    needs: roc-versions
+    if: needs.roc-versions.outputs.roc_release != ''
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    with:
+      roc: ${{ needs.roc-versions.outputs.roc_release }}
+      label: Tests
+      node: true
+      setup: .github/scripts/setup.sh
+      teardown: .github/scripts/teardown.sh
+
   # The consumer's path. roc downloads, hash checks and unbundles the drafted
   # bundle, then the suite runs against it. It catches packaging bugs, and it
   # is the half of the compatibility claim that tests what people install.
+  bundle-on-roc-release:
+    name: 'Optional: bundle on Roc release'
+    needs: [draft, roc-versions]
+    if: needs.roc-versions.outputs.roc_release != ''
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    with:
+      roc: ${{ needs.roc-versions.outputs.roc_release }}
+      label: Tests
+      bundle-artifact: ${{ needs.draft.outputs.artifact }}
+      setup: .github/scripts/setup.sh
+      teardown: .github/scripts/teardown.sh
+
   bundle-on-latest-roc:
     name: 'Optional: bundle on latest Roc'
     needs: [draft, roc-versions]
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -149,7 +173,7 @@ jobs:
     name: 'Optional: bundle on recommended Roc'
     needs: [draft, roc-versions]
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -161,39 +185,46 @@ jobs:
   # the latest Roc legs.
   compatible-roc:
     name: 'Optional: pick the compatible Roc'
-    needs: [roc-versions, latest-roc, recommended-roc, bundle-on-latest-roc, bundle-on-recommended-roc]
+    needs: [roc-versions, roc-release, latest-roc, recommended-roc, bundle-on-roc-release, bundle-on-latest-roc, bundle-on-recommended-roc]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     outputs:
+      roc_release: ${{ steps.pick.outputs.roc_release }}
       nightly: ${{ steps.pick.outputs.nightly }}
     steps:
       - id: pick
         env:
+          ROC_RELEASE: ${{ needs.roc-versions.outputs.roc_release }}
           LATEST: ${{ needs.roc-versions.outputs.nightly }}
           RECOMMENDED: ${{ needs.roc-versions.outputs.recommended }}
+          ROC_RELEASE_OK: ${{ needs.roc-release.result == 'success' && needs.bundle-on-roc-release.result == 'success' }}
           LATEST_OK: ${{ needs.latest-roc.result == 'success' && needs.bundle-on-latest-roc.result == 'success' }}
           RECOMMENDED_OK: ${{ needs.recommended-roc.result == 'success' && needs.bundle-on-recommended-roc.result == 'success' }}
         run: |
+          roc_release=
+          [ "$ROC_RELEASE_OK" != true ] || roc_release=$ROC_RELEASE
           nightly=
           if [ "$LATEST_OK" = true ]; then
             nightly=$LATEST
           elif [ "$RECOMMENDED_OK" = true ]; then
             nightly=$RECOMMENDED
           fi
+          echo "roc_release=$roc_release" >> "$GITHUB_OUTPUT"
           echo "nightly=$nightly" >> "$GITHUB_OUTPUT"
-          if [ -n "$nightly" ]; then
-            echo "compatible with $nightly"
+          if [ -n "$roc_release$nightly" ]; then
+            echo "compatible with ${roc_release:+Roc $roc_release }$nightly"
           else
-            echo "::warning::no nightly passed speed from both the checkout and the bundle, so the notes will name none"
+            echo "::warning::no Roc passed speed from both the checkout and the bundle, so the notes will name none"
           fi
 
   release-notes:
     name: 'Optional: write it into the notes'
     needs: [draft, compatible-roc]
-    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.compatible-roc.outputs.nightly != '' }}
+    if: ${{ !cancelled() && needs.draft.result == 'success' && (needs.compatible-roc.outputs.roc_release != '' || needs.compatible-roc.outputs.nightly != '') }}
     permissions:
       contents: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/name-nightly.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v4
     with:
       release: ${{ github.ref_name }}
+      roc-release: ${{ needs.compatible-roc.outputs.roc_release }}
       nightly: ${{ needs.compatible-roc.outputs.nightly }}
