@@ -26,7 +26,7 @@ jobs:
   # running under `nix develop`.
   test:
     name: Required
-    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v4
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
@@ -34,7 +34,7 @@ jobs:
   # one.
   roc-versions:
     name: 'Optional: look up Roc versions'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
 
   # What a package that spawns browsers has to prove per operating system, on
   # the newest downloaded nightly, because that is the compiler its users have:
@@ -44,7 +44,7 @@ jobs:
   latest-roc:
     name: 'Optional: latest Roc'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests

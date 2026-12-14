@@ -1,11 +1,13 @@
-name: Test latest release on latest nightly Roc
+name: Test latest release on latest Roc
 
 # Every morning, test the latest published roc-playwright bundle, by its real
-# URL, on the newest Roc nightly. Green moves the recommendation forward in
-# that release's notes. Red means we adapt to Roc, or report a bug.
+# URL, on the newest Roc release and the newest Roc nightly. Green moves the
+# compatibility line forward in that release's notes, and the README's Roc
+# badge with it. Red means we adapt to Roc, or report a bug.
 #
-# Two lanes. Required is speed, which decides. Optional is dev, size and
-# interpreter, which run too but must not hold back a recommendation.
+# Two lanes. Required is speed, on the release and on the nightly, which
+# decides. Optional is dev, size and interpreter, which run too but must not
+# hold back a recommendation.
 #
 # Publishing does not trigger this. The release workflow already tested that
 # bundle while it was a draft.
@@ -28,7 +30,7 @@ jobs:
   # runs the exact same nightly against the exact same release.
   roc-versions:
     name: 'Required: look up the release and the latest Roc'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
     with:
       release: true
 
@@ -75,7 +77,7 @@ jobs:
     name: 'Required: latest Roc'
     needs: [roc-versions, hooks]
     if: needs.hooks.outputs.present == 'true'
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: roc-playwright ${{ needs.roc-versions.outputs.release }} on ${{ needs.roc-versions.outputs.nightly }}
@@ -89,7 +91,7 @@ jobs:
     name: 'Optional: latest Roc, other backends'
     needs: [roc-versions, hooks]
     if: needs.hooks.outputs.present == 'true'
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v3
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: roc-playwright ${{ needs.roc-versions.outputs.release }} on ${{ needs.roc-versions.outputs.nightly }}
@@ -100,17 +102,36 @@ jobs:
       setup: ${{ needs.hooks.outputs.setup }}
       teardown: ${{ needs.hooks.outputs.teardown }}
 
-  # Green on every required leg: recommend this nightly in the tested
-  # release's notes.
+  roc-release:
+    name: 'Required: Roc release'
+    needs: [roc-versions, hooks]
+    if: needs.hooks.outputs.present == 'true' && needs.roc-versions.outputs.roc_release != ''
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    with:
+      roc: ${{ needs.roc-versions.outputs.roc_release }}
+      label: roc-playwright ${{ needs.roc-versions.outputs.release }} on Roc ${{ needs.roc-versions.outputs.roc_release }}
+      ref: ${{ needs.roc-versions.outputs.release }}
+      bundle-url: ${{ needs.roc-versions.outputs.bundle }}
+      node: true
+      setup: ${{ needs.hooks.outputs.setup }}
+      teardown: ${{ needs.hooks.outputs.teardown }}
+
+  # Names whichever of the two went green, and keeps yesterday's claim for one
+  # that went red. Redeploys the docs when the line changes, for the README's
+  # Roc badge.
   recommend:
     name: Recommend this Roc in the release notes
-    needs: [roc-versions, test]
+    needs: [roc-versions, test, roc-release]
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.roc-release.result == 'success') }}
     permissions:
       contents: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/name-nightly.yml@v3
+      actions: write
+    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v4
     with:
       release: ${{ needs.roc-versions.outputs.release }}
-      nightly: ${{ needs.roc-versions.outputs.nightly }}
+      roc-release: ${{ needs.roc-release.result == 'success' && needs.roc-versions.outputs.roc_release || '' }}
+      nightly: ${{ needs.test.result == 'success' && needs.roc-versions.outputs.nightly || '' }}
+      docs-workflow: deploy-docs.yml
 
   name-commit-range:
     name: Name the Roc commit range that broke it
