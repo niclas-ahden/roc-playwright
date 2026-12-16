@@ -10,7 +10,7 @@
 ## and the Playwright driver does the same, so they follow the runner down
 ## however it dies. tests/leak/ is the check that this holds on every OS.
 app [main!] {
-    pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.32.0/3MnQnCrtfe6XS5qx58MnAGU6iWk8i1N24MYfoejcWeax.tar.zst",
+    pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 }
 
 import pf.Cmd
