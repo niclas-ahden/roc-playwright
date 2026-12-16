@@ -89,15 +89,19 @@ Patterns are Playwright's URL globs (`*`, `**/`, `{a,b}` with `\` to escape) mat
 
 ```roc
 clock = page.clock()
-clock.install_at!(DateString("2024-02-02T08:00:00Z"))?
-clock.pause_at!(DateString("2024-02-02T08:00:01Z"))?
+clock.install_at!("2024-02-02T08:00:00Z")?
+clock.pause_at!("2024-02-02T10:00:00Z")?
 page.navigate!("http://localhost:8000/")?
 page.find("#save").click!()?
-clock.run_for!(5000)?
+clock.run_for!(Duration.seconds(5))?
 assert!(page.find(".toast").is_hidden())?
 ```
 
 `run_for!` fires every timer due on the way, `fast_forward!` fires each due timer once (as when a laptop wakes from sleep), `pause_at!` and `resume!` pause and resume the clock, and `set_fixed_time!` and `set_system_time!` change what `Date` says.
+
+A time is a string literal holding an ISO 8601 date, or date and time, and the compiler checks it: `"2024-02-30"` does not compile. A time worked out while the program runs is `EpochMillis(millis)` or `DateString(text)`.
+
+`run_for!` and `fast_forward!` take a length of time, which is anything with a `to_millis` method, like the `Duration` of basic-cli.
 
 ## Web storage
 

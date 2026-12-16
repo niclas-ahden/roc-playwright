@@ -416,10 +416,25 @@ Playwright :: [].{
 	## list deselects everything.
 	OptionMatch : [Value(Str), Label(Str), ValueOrLabel(Str), Index(U64)]
 
-	## A point in time for [Clock]: milliseconds since the Unix epoch, or a
-	## date string that JavaScript's `Date` parses, like
-	## `"2024-02-02T08:00:00"`.
-	ClockTime : [EpochMillis(I64), DateString(Str)]
+	## A point in time for [Clock]. Write it as a string literal holding an
+	## ISO 8601 date, or date and time: `"2024-02-02"`, `"2024-02-02T08:00"`,
+	## `"2024-02-02T08:00:00Z"` or `"2024-02-02T08:00:00.000+01:00"`. A
+	## literal that is not such a time, or names a day that does not exist,
+	## is a compile error. A date and time without `Z` or an offset is local
+	## time on the machine. A date alone is midnight UTC.
+	##
+	## A time worked out while the program runs is an `EpochMillis`, the
+	## milliseconds since 1970-01-01T00:00:00Z that JavaScript's `Date.now()`
+	## counts, or a `DateString`, any string that JavaScript's `Date` parses.
+	## The driver reads those, so one it cannot read is a `ClockError`.
+	ClockTime := [EpochMillis(I64), DateString(Str)].{
+		from_quote : Str -> Try(ClockTime, [BadQuotedBytes(Str)])
+		from_quote = |text|
+			match check_clock_time(text) {
+				Ok({}) => Ok(DateString(text))
+				Err(problem) => Err(BadQuotedBytes(problem))
+			}
+	}
 
 	## Options for [select_option_with!]. `force` defaults to `Bool.False`,
 	## applied the way [LaunchOptions] describes. With `force` set, the
@@ -1986,10 +2001,10 @@ PlaywrightPage(err) := {
 	##
 	## ```
 	## clock = page.clock()
-	## clock.install_at!(DateString("2024-02-02T08:00:00"))?
-	## clock.pause_at!(DateString("2024-02-02T08:00:01"))?
+	## clock.install_at!("2024-02-02T08:00:00Z")?
+	## clock.pause_at!("2024-02-02T10:00:00Z")?
 	## page.navigate!(url)?
-	## clock.run_for!(2000)?
+	## clock.run_for!(Duration.seconds(2))?
 	## assert!(page.find("#toast").is_hidden())?
 	## ```
 	clock : Page(err) -> Clock(err)
@@ -2513,24 +2528,52 @@ PlaywrightClock(err) := {
 	install! : Clock([ClockError(Str), ..e]) => Try({}, [ClockError(Str), ..e])
 	install! = |clock| clock_command!(clock, "clockInstall", {})
 
-	## [install!], starting at `time`: Playwright's `clock.install({ time })`.
+	## [install!], starting at `time`, a [ClockTime]: Playwright's
+	## `clock.install({ time })`.
+	##
+	## ```
+	## clock.install_at!("2024-02-02T08:00:00Z")?
+	## ```
 	install_at! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
 	install_at! = |clock, time| clock_time_command!(clock, "clockInstall", time)
 
-	## Move the clock forward by `millis`, firing each due timer at most
-	## once, as when a laptop wakes from sleep: Playwright's
-	## `clock.fastForward()`.
-	fast_forward! : Clock([ClockError(Str), ..e]), U64 => Try({}, [ClockError(Str), ..e])
-	fast_forward! = |clock, millis| clock_command!(clock, "clockFastForward", { ticksNumber: millis })
+	## Move the clock forward by a length of time, firing each due timer at
+	## most once, as when a laptop wakes from sleep: Playwright's
+	## `clock.fastForward()`. The length of time is anything with a
+	## `to_millis` method, like the `Duration` of basic-cli:
+	##
+	## ```
+	## clock.fast_forward!(Duration.seconds(10))?
+	## ```
+	##
+	## Playwright's clock keeps it in a signed 32-bit number of milliseconds,
+	## so more than 24.8 days is a `ClockError`.
+	fast_forward! : Clock([ClockError(Str), ..e]), span => Try({}, [ClockError(Str), ..e]) where [span.to_millis : span -> U64]
+	fast_forward! = |clock, span|
+		match span.to_millis().to_i32_try() {
+			Ok(millis) => clock_command!(clock, "clockFastForward", { ticksNumber: millis })
+			Err(OutOfRange) => Err(ClockError("The clock can be moved forward by 24.8 days at most."))
+		}
 
-	## Advance the clock by `millis`, firing every timer due on the way, in
-	## order and as often as it repeats: Playwright's `clock.runFor()`.
-	run_for! : Clock([ClockError(Str), ..e]), U64 => Try({}, [ClockError(Str), ..e])
-	run_for! = |clock, millis| clock_command!(clock, "clockRunFor", { ticksNumber: millis })
+	## Advance the clock by a length of time, firing every timer due on the
+	## way, in order and as often as it repeats: Playwright's
+	## `clock.runFor()`. The length of time is anything with a `to_millis`
+	## method, as for [fast_forward!].
+	##
+	## ```
+	## clock.run_for!(Duration.seconds(5))?
+	## ```
+	run_for! : Clock([ClockError(Str), ..e]), span => Try({}, [ClockError(Str), ..e]) where [span.to_millis : span -> U64]
+	run_for! = |clock, span| clock_command!(clock, "clockRunFor", { ticksNumber: span.to_millis() })
 
 	## Move the clock to `time`, firing the timers due before it, and pause:
 	## no timer fires until [run_for!], [fast_forward!] or [resume!].
-	## Playwright's `clock.pauseAt()`.
+	## Playwright's `clock.pauseAt()`. A `time` the clock has already passed
+	## is a `ClockError`.
+	##
+	## ```
+	## clock.pause_at!("2024-02-02T10:00:00Z")?
+	## ```
 	pause_at! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
 	pause_at! = |clock, time| clock_time_command!(clock, "clockPauseAt", time)
 
@@ -2542,12 +2585,20 @@ PlaywrightClock(err) := {
 	## Make `Date.now()` and `new Date()` always return `time`, while timers
 	## keep running: Playwright's `clock.setFixedTime()`. Needs no
 	## [install!].
+	##
+	## ```
+	## clock.set_fixed_time!("2024-02-02T10:00:00Z")?
+	## ```
 	set_fixed_time! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
 	set_fixed_time! = |clock, time| clock_time_command!(clock, "clockSetFixedTime", time)
 
 	## Set the wall-clock time to `time` without firing any timer, as when
 	## the user changes the system clock: Playwright's
 	## `clock.setSystemTime()`.
+	##
+	## ```
+	## clock.set_system_time!(EpochMillis(1_893_456_000_000))?
+	## ```
 	set_system_time! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
 	set_system_time! = |clock, time| clock_time_command!(clock, "clockSetSystemTime", time)
 }
@@ -3531,8 +3582,168 @@ clock_command! = |clock, method, params| {
 clock_time_command! = |clock, method, time|
 	match time {
 		EpochMillis(ms) => clock_command!(clock, method, { timeNumber: ms })
+		# The driver reads an empty string as 1970-01-01.
+		DateString(text) if text.is_empty() => Err(ClockError("Invalid date: the string is empty"))
 		DateString(text) => clock_command!(clock, method, { timeString: text })
 	}
+
+clock_time_shape : Str
+clock_time_shape = "Write a date like \"2024-02-02\", or a date and time like \"2024-02-02T08:00\", \"2024-02-02T08:00:00Z\" or \"2024-02-02T08:00:00.000+01:00\"."
+
+# What is wrong with a [ClockTime] literal, if anything. It takes the ISO
+# 8601 forms that every JavaScript engine reads alike: a date, then
+# optionally `T` and a time of day, then optionally `Z` or an offset. The
+# days are counted here, since the driver reads February 30 as March 2.
+check_clock_time : Str -> Try({}, Str)
+check_clock_time = |text| {
+	bytes = Str.to_utf8(text)
+	year = digits_at(bytes, 0, 4) ? |_| clock_time_shape
+	month = digits_at(bytes, 5, 2) ? |_| clock_time_shape
+	day = digits_at(bytes, 8, 2) ? |_| clock_time_shape
+	if bytes.get(4) != Ok(45) or bytes.get(7) != Ok(45) {
+		Err(clock_time_shape)
+	} else if month < 1 or month > 12 {
+		Err("There is no month ${month.to_str()}.")
+	} else if day < 1 or day > days_in_month(year, month) {
+		Err("There is no day ${day.to_str()} in month ${month.to_str()} of the year ${year.to_str()}.")
+	} else {
+		match bytes.get(10) {
+			Err(_) => Ok({})
+			Ok(84) => check_time_of_day(bytes.drop_first(11))
+			Ok(_) => Err(clock_time_shape)
+		}
+	}
+}
+
+# Hours and minutes, and what may follow them: seconds, then a fraction of
+# a second in one to three digits, then the zone.
+check_time_of_day : List(U8) -> Try({}, Str)
+check_time_of_day = |bytes| {
+	hour = digits_at(bytes, 0, 2) ? |_| clock_time_shape
+	minute = digits_at(bytes, 3, 2) ? |_| clock_time_shape
+	if bytes.get(2) != Ok(58) {
+		Err(clock_time_shape)
+	} else if hour > 23 {
+		Err("There is no hour ${hour.to_str()}. A day ends at 23:59.")
+	} else if minute > 59 {
+		Err("There is no minute ${minute.to_str()}.")
+	} else if bytes.get(5) != Ok(58) {
+		check_zone(bytes.drop_first(5))
+	} else {
+		second = digits_at(bytes, 6, 2) ? |_| clock_time_shape
+		if second > 59 {
+			Err("There is no second ${second.to_str()}.")
+		} else if bytes.get(8) != Ok(46) {
+			check_zone(bytes.drop_first(8))
+		} else {
+			fraction = count_leading_digits(bytes.drop_first(9))
+			if fraction >= 1 and fraction <= 3 {
+				check_zone(bytes.drop_first(9 + fraction))
+			} else {
+				Err(clock_time_shape)
+			}
+		}
+	}
+}
+
+# Nothing, `Z`, or an offset like `+01:00`, and then the end.
+check_zone : List(U8) -> Try({}, Str)
+check_zone = |bytes|
+	match bytes.first() {
+		Err(_) => Ok({})
+		Ok(90) => if bytes.len() == 1 { Ok({}) } else { Err(clock_time_shape) }
+		Ok(sign) if sign == 43 or sign == 45 => {
+			hour = digits_at(bytes, 1, 2) ? |_| clock_time_shape
+			minute = digits_at(bytes, 4, 2) ? |_| clock_time_shape
+			if bytes.get(3) != Ok(58) or bytes.len() != 6 {
+				Err(clock_time_shape)
+			} else if hour > 23 or minute > 59 {
+				Err("There is no offset of ${hour.to_str()} hours and ${minute.to_str()} minutes.")
+			} else {
+				Ok({})
+			}
+		}
+
+		Ok(_) => Err(clock_time_shape)
+	}
+
+days_in_month : U64, U64 -> U64
+days_in_month = |year, month|
+	if month == 2 {
+		if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 { 29 } else { 28 }
+	} else if month == 4 or month == 6 or month == 9 or month == 11 {
+		30
+	} else {
+		31
+	}
+
+# The number that `count` digits spell, starting at index `from`.
+digits_at : List(U8), U64, U64 -> Try(U64, [NotDigits])
+digits_at = |bytes, from, count| read_digits(bytes.drop_first(from), count, 0)
+
+read_digits : List(U8), U64, U64 -> Try(U64, [NotDigits])
+read_digits = |bytes, count, so_far|
+	if count == 0 {
+		Ok(so_far)
+	} else {
+		match bytes.first() {
+			Ok(byte) if byte >= 48 and byte <= 57 => read_digits(bytes.drop_first(1), count - 1, so_far * 10 + (byte - 48).to_u64())
+			_ => Err(NotDigits)
+		}
+	}
+
+count_leading_digits : List(U8) -> U64
+count_leading_digits = |bytes|
+	match bytes.first() {
+		Ok(byte) if byte >= 48 and byte <= 57 => 1 + count_leading_digits(bytes.drop_first(1))
+		_ => 0
+	}
+
+expect check_clock_time("2024-02-02") == Ok({})
+expect check_clock_time("2024-02-02T08:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.5") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.123Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00+01:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.000-05:30") == Ok({})
+expect check_clock_time("2024-02-29") == Ok({})
+expect check_clock_time("2000-02-29") == Ok({})
+expect check_clock_time("9999-12-31T23:59:59.999+23:59") == Ok({})
+expect check_clock_time("") == Err(clock_time_shape)
+expect check_clock_time("the day after tomorrow") == Err(clock_time_shape)
+expect check_clock_time("Feb 2, 2024") == Err(clock_time_shape)
+expect check_clock_time("2024-2-2") == Err(clock_time_shape)
+expect check_clock_time("2024/02/02") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02 08:00") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00.") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00.1234") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00Zulu") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00+0100") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00+01:00 ") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02Z") == Err(clock_time_shape)
+expect check_clock_time("2024-13-01") == Err("There is no month 13.")
+expect check_clock_time("2024-00-01") == Err("There is no month 0.")
+expect check_clock_time("2024-01-00") == Err("There is no day 0 in month 1 of the year 2024.")
+expect check_clock_time("2023-02-29") == Err("There is no day 29 in month 2 of the year 2023.")
+expect check_clock_time("1900-02-29") == Err("There is no day 29 in month 2 of the year 1900.")
+expect check_clock_time("2024-04-31") == Err("There is no day 31 in month 4 of the year 2024.")
+expect check_clock_time("2024-02-02T24:00") == Err("There is no hour 24. A day ends at 23:59.")
+expect check_clock_time("2024-02-02T08:60") == Err("There is no minute 60.")
+expect check_clock_time("2024-02-02T08:00:60") == Err("There is no second 60.")
+expect check_clock_time("2024-02-02T08:00+24:00") == Err("There is no offset of 24 hours and 0 minutes.")
+expect match Playwright.ClockTime.from_quote("2024-02-02T08:00:00Z") {
+	Ok(DateString(text)) => text == "2024-02-02T08:00:00Z"
+	_ => Bool.False
+}
+expect match Playwright.ClockTime.from_quote("2023-02-29") {
+	Err(BadQuotedBytes(problem)) => problem == "There is no day 29 in month 2 of the year 2023."
+	_ => Bool.False
+}
 
 storage_kind_str : [Local, Session] -> Str
 storage_kind_str = |kind| match kind {
