@@ -42,6 +42,17 @@ main! = |_args| {
         { new: Cmd.new, os_str: OsStr.from_str, spawn!: Cmd.Command.spawn_leashed!, millis: Duration.millis },
         { timeout: TimeoutMilliseconds(5000) },
     )?
+    # The blank page a browser starts on has no storage. That is a
+    # `WebStorageError`, where a missing item is `StorageItemNotFound`.
+    match page.local_storage().get_item!("theme") {
+        Err(WebStorageError(_)) => {}
+        _ => Err(GetItemWithoutStorageShouldFail)?
+    }
+    match page.session_storage().items!() {
+        Err(WebStorageError(_)) => {}
+        _ => Err(ItemsWithoutStorageShouldFail)?
+    }
+
     page.navigate!(Url.to_str(Url.append_path(url, ["page1"]).ok_or(url)))?
 
     local = page.local_storage()
@@ -81,6 +92,23 @@ main! = |_args| {
     local.clear!()?
     Assert.eq(local.items!()?, []) ? |e| Cleared(e)
     Assert.eq(session.get_item!("step")?, "2") ? |e| ClearOnlyLocal(e)
+
+    # An item stored with an empty value is there, unlike a missing one.
+    local.set_item!("draft", "")?
+    Assert.eq(local.get_item!("draft")?, "") ? |e| EmptyValue(e)
+    Assert.eq(local.items!()?, [{ name: "draft", value: "" }]) ? |e| EmptyValueItem(e)
+
+    # Names and values go to the page and back unchanged, whatever is in
+    # them.
+    odd_name = "a \"quoted\" name, å 🎉"
+    odd_value = "line one\nline two \\ \"quoted\""
+    session.set_item!(odd_name, odd_value)?
+    Assert.eq(session.get_item!(odd_name)?, odd_value) ? |e| OddCharacters(e)
+    Assert.eq(session.items!()?.contains({ name: odd_name, value: odd_value }), Bool.True) ? |e| OddCharactersItem(e)
+
+    session.clear!()?
+    Assert.eq(session.items!()?, []) ? |e| SessionCleared(e)
+    Assert.eq(local.get_item!("draft")?, "") ? |e| ClearOnlySession(e)
 
     browser.close!()
 }

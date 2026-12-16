@@ -97,6 +97,9 @@ Playwright :: [].{
 	## A page's `localStorage` or `sessionStorage` for the origin it shows:
 	## Playwright's `page.localStorage` and `page.sessionStorage`. Returned by
 	## [Page.local_storage] and [Page.session_storage].
+	##
+	## The blank page a browser starts on has no storage, and every call on
+	## it is a `WebStorageError`. Navigate first.
 	WebStorage(err) : PlaywrightWebStorage(err)
 
 	## Which of a selector's matches an [Element] refers to. `Only` is what
@@ -2027,6 +2030,10 @@ PlaywrightPage(err) := {
 
 	## The page's `sessionStorage`, for the origin it shows. Lazy like
 	## [Page.find].
+	##
+	## ```
+	## page.session_storage().set_item!("step", "2")?
+	## ```
 	session_storage : Page(err) -> WebStorage(err)
 	session_storage = |page| WebStorage.{ page, kind: Session }
 
@@ -2615,6 +2622,10 @@ PlaywrightWebStorage(err) := {
 }.{
 	## The value stored under `name`, or `StorageItemNotFound`:
 	## Playwright's `getItem`.
+	##
+	## ```
+	## theme = page.local_storage().get_item!("theme")?
+	## ```
 	get_item! : WebStorage([WebStorageError(Str), StorageItemNotFound, UnexpectedStringResponse(Str), ..e]), Str => Try(Str, [WebStorageError(Str), StorageItemNotFound, UnexpectedStringResponse(Str), ..e])
 	get_item! = |storage, name| {
 		page = storage.page
@@ -2625,6 +2636,11 @@ PlaywrightWebStorage(err) := {
 
 	## Every item in the storage, in the browser's order: Playwright's
 	## `items`.
+	##
+	## ```
+	## items = page.session_storage().items!()?
+	## # [{ name: "step", value: "2" }]
+	## ```
 	items! : WebStorage([WebStorageError(Str), ..e]) => Try(List(StorageItem), [WebStorageError(Str), ..e])
 	items! = |storage| {
 		page = storage.page
@@ -2636,6 +2652,10 @@ PlaywrightWebStorage(err) := {
 
 	## Store `value` under `name`, replacing what was there: Playwright's
 	## `setItem`.
+	##
+	## ```
+	## page.local_storage().set_item!("theme", "dark")?
+	## ```
 	set_item! : WebStorage([WebStorageError(Str), ..e]), Str, Str => Try({}, [WebStorageError(Str), ..e])
 	set_item! = |storage, name, value| {
 		page = storage.page
@@ -2646,6 +2666,10 @@ PlaywrightWebStorage(err) := {
 
 	## Remove the item stored under `name`, if any: Playwright's
 	## `removeItem`.
+	##
+	## ```
+	## page.local_storage().remove_item!("theme")?
+	## ```
 	remove_item! : WebStorage([WebStorageError(Str), ..e]), Str => Try({}, [WebStorageError(Str), ..e])
 	remove_item! = |storage, name| {
 		page = storage.page
@@ -2655,6 +2679,10 @@ PlaywrightWebStorage(err) := {
 	}
 
 	## Remove every item: Playwright's `clear`.
+	##
+	## ```
+	## page.session_storage().clear!()?
+	## ```
 	clear! : WebStorage([WebStorageError(Str), ..e]) => Try({}, [WebStorageError(Str), ..e])
 	clear! = |storage| {
 		page = storage.page
@@ -3767,7 +3795,7 @@ decode_storage_items = |bytes| {
 				Ok(err) => Err(WebStorageError(err.error.message))
 				Err(_) =>
 					match response.result {
-						Ok(result) => Ok(result.items.map(|item| { name: item.name, value: item.value }))
+						Ok(result) => Ok(result.items)
 						Err(_) => Err(WebStorageError(raw_message(bytes)))
 					}
 				}
