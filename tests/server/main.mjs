@@ -715,15 +715,39 @@ const select_test_page = `<!DOCTYPE html>
         <option value="olives">Olives</option>
         <option value="cheese">Cheese</option>
     </select>
+    <!-- The native select a custom dropdown keeps out of sight. -->
+    <select id="hidden" style="display: none">
+        <option value="s">Small</option>
+        <option value="m">Medium</option>
+        <option value="l">Large</option>
+    </select>
+    <select id="disabled" disabled>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+    </select>
+    <select id="late" disabled>
+        <option value="one">One</option>
+        <option value="two">Two</option>
+    </select>
+    <button id="enable-late">Enable the late select in a while</button>
+    <p id="inputs">inputs: 0</p>
     <p id="changes">changes: 0</p>
     <script>
+        let inputs = 0;
         let changes = 0;
         for (const select of document.querySelectorAll('select')) {
+            select.addEventListener('input', () => {
+                inputs++;
+                document.getElementById('inputs').textContent = 'inputs: ' + inputs;
+            });
             select.addEventListener('change', () => {
                 changes++;
                 document.getElementById('changes').textContent = 'changes: ' + changes;
             });
         }
+        document.getElementById('enable-late').addEventListener('click', () => {
+            setTimeout(() => { document.getElementById('late').disabled = false; }, 300);
+        });
     </script>
 </body>
 </html>`;

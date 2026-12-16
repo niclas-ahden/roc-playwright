@@ -399,22 +399,37 @@ Playwright :: [].{
 		buffer : List(U8),
 	}
 
-	## Which options [select_option!] selects in a `<select>`, matched by
-	## their `value` attribute, their label (the text the user sees), either
-	## of the two (what Playwright does with a plain string), or their
-	## position from 0. A `<select multiple>` gets every match. A single
-	## select gets the first. An empty list deselects everything.
-	SelectOptions : [
-		Values(List(Str)),
-		Labels(List(Str)),
-		ValuesOrLabels(List(Str)),
-		Indexes(List(U64)),
-	]
+	# TODO: Let a string literal be a `ValueOrLabel` in an [OptionMatch], as
+	# a plain string is in Playwright, by giving the type a `from_quote`,
+	# once we know if https://github.com/roc-lang/roc/issues/13959 is an
+	# intentional design or a bug.
+
+	## One option for [select_option!] to select in a `<select>`, matched by
+	## its `value` attribute, its label (the text the user sees), either of
+	## the two (what Playwright does with a plain string), or its position
+	## from 0. One list can hold several kinds:
+	## `[Value("ham"), Label("Cheese")]`.
+	##
+	## A `<select multiple>` gets every match, and fails if an entry matches
+	## no option. A single select gets one option, the first on the page that
+	## any entry matches, and the other entries are not looked at. An empty
+	## list deselects everything.
+	OptionMatch : [Value(Str), Label(Str), ValueOrLabel(Str), Index(U64)]
 
 	## A point in time for [Clock]: milliseconds since the Unix epoch, or a
 	## date string that JavaScript's `Date` parses, like
 	## `"2024-02-02T08:00:00"`.
 	ClockTime : [EpochMillis(I64), DateString(Str)]
+
+	## Options for [select_option_with!]. `force` defaults to `Bool.False`,
+	## applied the way [LaunchOptions] describes. With `force` set, the
+	## option is selected without waiting for the element to be visible and
+	## enabled, like Playwright's `force`. It is how to select in a native
+	## `<select>` that a custom dropdown keeps hidden. A disabled select is
+	## then changed too.
+	SelectOptions := {
+		force : Bool ?? Bool.False,
+	}
 
 	## One entry of a [WebStorage].
 	StorageItem : {
@@ -1038,18 +1053,32 @@ Playwright :: [].{
 		exec_command!(page, message_bytes, |m| SetInputFilesError(m))
 	}
 
-	## Select options in a `<select>` element, waiting for it to be attached
+	## Select options in a `<select>` element, waiting for it to be visible
 	## and enabled, and dispatch `input` and `change` events as a user's
-	## selection does: Playwright's `selectOption`. Returns the values of the
-	## selected options.
+	## selection does: Playwright's `selectOption`, within the browser's
+	## [Timeout]. Each entry of the list is an [OptionMatch], which says how
+	## to find one option. Returns the values of the selected options.
+	##
+	## If no option matches before the timeout, it fails with
+	## `SelectOptionError` and the selection stays as it was. See
+	## [select_option_with!] for a select that is hidden.
 	##
 	## ```
-	## Playwright.select_option!(page, "#color", Values(["blue"]))?
-	## Playwright.select_option!(page, "#color", Labels(["Blue"]))?
-	## Playwright.select_option!(page, "#toppings", Indexes([0, 2]))?
+	## _ = Playwright.select_option!(page, "#color", [Value("blue")])?
+	## _ = Playwright.select_option!(page, "#color", [Label("Blue")])?
+	## selected = Playwright.select_option!(page, "#toppings", [Label("Ham"), Index(2)])?
 	## ```
-	select_option! : Page([SelectOptionError(Str), ..e]), Str, SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
-	select_option! = |page, selector, options| select_option_impl!(page, selector, options, Bool.False)
+	select_option! : Page([SelectOptionError(Str), ..e]), Str, List(OptionMatch) => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option! = |page, selector, options| select_option_impl!(page, selector, options, Bool.False, Bool.False)
+
+	## [select_option!], with options: `force` to select in an element that
+	## is hidden or disabled.
+	##
+	## ```
+	## _ = Playwright.select_option_with!(page, "#size", [Value("l")], { force: Bool.True })?
+	## ```
+	select_option_with! : Page([SelectOptionError(Str), ..e]), Str, List(OptionMatch), SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option_with! = |page, selector, options, { force }| select_option_impl!(page, selector, options, Bool.False, force)
 
 	## Focus an element, firing `focus` and `focusin` on it (and `blur` on
 	## whatever had focus): Playwright's `focus`.
@@ -1898,6 +1927,7 @@ PlaywrightPage(err) := {
 	fill! = |page, selector, value| Playwright.fill!(page, selector, value)
 	set_input_files! = |page, selector, input_files| Playwright.set_input_files!(page, selector, input_files)
 	select_option! = |page, selector, options| Playwright.select_option!(page, selector, options)
+	select_option_with! = |page, selector, options, with_options| Playwright.select_option_with!(page, selector, options, with_options)
 	focus! = |page, selector| Playwright.focus!(page, selector)
 	blur! = |page, selector| Playwright.blur!(page, selector)
 	key_type! = |page, selector, text| Playwright.key_type!(page, selector, text)
@@ -2135,8 +2165,11 @@ PlaywrightElement(err) := {
 	bounding_box! : Element([BoundingBoxError(Str), ElementNotFound, ElementNotVisible, WaitForTimeout(Str), ..e]) => Try(BoundingBox, [BoundingBoxError(Str), ElementNotFound, ElementNotVisible, WaitForTimeout(Str), ..e])
 	bounding_box! = |el| bounding_box_impl!(el.page, Playwright.resolve(el), Bool.True)
 
-	select_option! : Element([SelectOptionError(Str), ..e]), SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
-	select_option! = |el, options| select_option_impl!(el.page, Playwright.resolve(el), options, Bool.True)
+	select_option! : Element([SelectOptionError(Str), ..e]), List(OptionMatch) => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option! = |el, options| select_option_impl!(el.page, Playwright.resolve(el), options, Bool.True, Bool.False)
+
+	select_option_with! : Element([SelectOptionError(Str), ..e]), List(OptionMatch), SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option_with! = |el, options, { force }| select_option_impl!(el.page, Playwright.resolve(el), options, Bool.True, force)
 
 	focus! : Element([FocusError(Str), ..e]) => Try({}, [FocusError(Str), ..e])
 	focus! = |el| focus_impl!(el.page, Playwright.resolve(el), Bool.True)
@@ -2931,12 +2964,20 @@ FillParams : {
 	strict : Bool,
 }
 
-# `option` is one of the four shapes selectOption takes ({ value }, { label },
-# { valueOrLabel } or { index }); see select_option_impl!.
-SelectOptionParams(option) : {
+SelectOptionParams : {
 	selector : Str,
 	strict : Bool,
-	options : List(option),
+	force : Bool,
+	options : List(SelectOptionEntry),
+}
+
+# One option as selectOption takes it. The encoder leaves a `Missing` field
+# out, so each entry carries the one field of its kind.
+SelectOptionEntry : {
+	valueOrLabel : Try(Str, [Missing]),
+	value : Try(Str, [Missing]),
+	label : Try(Str, [Missing]),
+	index : Try(U64, [Missing]),
 }
 
 SelectOptionResponse : {
@@ -3441,46 +3482,22 @@ blur_impl! = |page, selector, strict| {
 	exec_command!(page, msg, |m| BlurError(m))
 }
 
-# Each kind of [SelectOptions] is its own message shape, since the driver's
-# validator rejects null fields and a list holds one record type. An empty
-# list leaves `options` out, which is how Playwright's own client asks to
-# deselect everything.
-select_option_impl! = |page, selector, options, strict| {
-	deadline = page_deadline(page)
-	msg =
-		match options {
-			Values(values) if !values.is_empty() => {
-				params : SelectOptionParams({ value : Str })
-				params = { selector, strict, options: values.map(|value| { value: value }) }
-				encode_request(msg_id, page.frame_guid, "selectOption", params, deadline)
-			}
-
-			Labels(labels) if !labels.is_empty() => {
-				params : SelectOptionParams({ label : Str })
-				params = { selector, strict, options: labels.map(|label| { label: label }) }
-				encode_request(msg_id, page.frame_guid, "selectOption", params, deadline)
-			}
-
-			ValuesOrLabels(texts) if !texts.is_empty() => {
-				params : SelectOptionParams({ valueOrLabel : Str })
-				params = { selector, strict, options: texts.map(|text| { valueOrLabel: text }) }
-				encode_request(msg_id, page.frame_guid, "selectOption", params, deadline)
-			}
-
-			Indexes(indexes) if !indexes.is_empty() => {
-				params : SelectOptionParams({ index : U64 })
-				params = { selector, strict, options: indexes.map(|index| { index: index }) }
-				encode_request(msg_id, page.frame_guid, "selectOption", params, deadline)
-			}
-
-			_ => {
-				params : SelectorParams
-				params = { selector, strict }
-				encode_request(msg_id, page.frame_guid, "selectOption", params, deadline)
-			}
-		}
+# An empty list of options deselects everything: the driver takes it like
+# the missing `options` that Playwright's own client sends for that.
+select_option_impl! = |page, selector, options, strict, force| {
+	params : SelectOptionParams
+	params = { selector, strict, force, options: options.map(select_option_entry) }
+	msg = encode_request(msg_id, page.frame_guid, "selectOption", params, page_deadline(page))
 	link = send_to_page!(page, msg)?
 	read_until_id!(link, msg_id, |bytes| decode_selected_values(bytes))
+}
+
+select_option_entry : Playwright.OptionMatch -> SelectOptionEntry
+select_option_entry = |option| match option {
+	Value(value) => { valueOrLabel: Err(Missing), value: Ok(value), label: Err(Missing), index: Err(Missing) }
+	Label(label) => { valueOrLabel: Err(Missing), value: Err(Missing), label: Ok(label), index: Err(Missing) }
+	ValueOrLabel(text) => { valueOrLabel: Ok(text), value: Err(Missing), label: Err(Missing), index: Err(Missing) }
+	Index(index) => { valueOrLabel: Err(Missing), value: Err(Missing), label: Err(Missing), index: Ok(index) }
 }
 
 decode_selected_values : List(U8) -> Try(List(Str), [SelectOptionError(Str)])

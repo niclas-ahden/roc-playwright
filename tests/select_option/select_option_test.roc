@@ -33,9 +33,9 @@ worker_url! = |{}| {
 }
 
 ## select_option! picks options by value, by label, by either, or by index,
-## fires `change` like a user's selection, and returns the values of the
-## selected options. A multiple select takes every match, and an empty list
-## deselects everything.
+## each entry of the list its own way, fires `change` like a user's
+## selection, and returns the values of the selected options. A multiple
+## select takes every match, and an empty list deselects everything.
 main! : List(OsStr) => Try({}, _)
 main! = |_args| {
     url = worker_url!({})
@@ -46,25 +46,68 @@ main! = |_args| {
     page.navigate!(Url.to_str(Url.append_path(url, ["select-test"]).ok_or(url)))?
 
     color = page.find("#color")
-    Assert.eq(color.select_option!(Values(["b"]))?, ["b"]) ? |e| ByValue(e)
+    Assert.eq(color.select_option!([Value("b")])?, ["b"]) ? |e| ByValue(e)
     Playwright.assert!(color.has_value("b"))?
+    Playwright.assert!(page.find("#inputs").has_text("inputs: 1"))?
     Playwright.assert!(page.find("#changes").has_text("changes: 1"))?
 
-    Assert.eq(color.select_option!(Labels(["Green"]))?, ["g"]) ? |e| ByLabel(e)
-    Assert.eq(color.select_option!(ValuesOrLabels(["Red"]))?, ["r"]) ? |e| ByValueOrLabel(e)
-    Assert.eq(color.select_option!(ValuesOrLabels(["g"]))?, ["g"]) ? |e| ByValueOrLabelValue(e)
-    Assert.eq(color.select_option!(Indexes([2]))?, ["b"]) ? |e| ByIndex(e)
+    Assert.eq(color.select_option!([Label("Green")])?, ["g"]) ? |e| ByLabel(e)
+    Assert.eq(color.select_option!([ValueOrLabel("Red")])?, ["r"]) ? |e| ByValueOrLabel(e)
+    Assert.eq(color.select_option!([ValueOrLabel("g")])?, ["g"]) ? |e| ByValueOrLabelValue(e)
+    Assert.eq(color.select_option!([Index(2)])?, ["b"]) ? |e| ByIndex(e)
 
     # The page-level function, like the other actions.
-    Assert.eq(Playwright.select_option!(page, "#color", Values(["r"]))?, ["r"]) ? |e| PageLevel(e)
+    Assert.eq(Playwright.select_option!(page, "#color", [Value("r")])?, ["r"]) ? |e| PageLevel(e)
 
     toppings = page.find("#toppings")
-    Assert.eq(toppings.select_option!(Indexes([0, 2]))?, ["ham", "cheese"]) ? |e| Multiple(e)
-    Assert.eq(toppings.select_option!(Values([]))?, []) ? |e| DeselectAll(e)
+    Assert.eq(toppings.select_option!([Index(0), Index(2)])?, ["ham", "cheese"]) ? |e| Multiple(e)
+    # One call can match each option its own way. The values come back in
+    # the order of the page, not of the list.
+    Assert.eq(toppings.select_option!([Label("Cheese"), Value("ham")])?, ["ham", "cheese"]) ? |e| MixedKinds(e)
+    Assert.eq(toppings.select_option!([ValueOrLabel("Olives"), Index(2), Value("ham")])?, ["ham", "olives", "cheese"]) ? |e| ThreeKinds(e)
+    # A multiple select fails when an entry matches no option, and keeps
+    # its selection.
+    _ = Assert.err(toppings.select_option!([Value("ham"), Label("Pineapple")])) ? |e| OneEntryWithoutAnOption(e)
+    Assert.eq(toppings.select_option!([Index(1)])?, ["olives"]) ? |e| ReplacesTheSelection(e)
+    Assert.eq(toppings.select_option!([])?, []) ? |e| DeselectAll(e)
 
     # An option that is not there fails within the timeout instead of
-    # selecting nothing.
-    _ = Assert.err(color.select_option!(Values(["purple"]))) ? |e| NoSuchOption(e)
+    # selecting nothing, and what was selected stays selected.
+    _ = Assert.err(color.select_option!([Value("purple")])) ? |e| NoSuchOption(e)
+    Playwright.assert!(color.has_value("r"))?
+
+    # The element method takes one element and says so when the selector
+    # matches several. The page-level function takes the first.
+    match page.find("select").select_option!([Value("g")]) {
+        Err(SelectOptionError(message)) => Assert.contains(message, "strict mode violation") ? |e| StrictMessage(e)
+        _ => Err(SeveralSelectsShouldFailTheElementMethod)?
+    }
+    Playwright.assert!(color.has_value("r"))?
+    Assert.eq(Playwright.select_option!(page, "select", [Value("g")])?, ["g"]) ? |e| PageLevelTakesTheFirst(e)
+    Playwright.assert!(color.has_value("g"))?
+
+    # A select the page keeps out of sight is not selected, and keeps its
+    # value. With `force`, the element method and the page-level function
+    # both select it.
+    hidden = page.find("#hidden")
+    Playwright.assert!(hidden.is_hidden())?
+    _ = Assert.err(hidden.select_option!([Label("Large")])) ? |e| HiddenShouldFail(e)
+    Playwright.assert!(hidden.has_value("s"))?
+    Assert.eq(hidden.select_option_with!([Label("Large")], { force: Bool.True })?, ["l"]) ? |e| HiddenForced(e)
+    Playwright.assert!(hidden.has_value("l"))?
+    Assert.eq(page.select_option_with!("#hidden", [Value("m")], { force: Bool.True })?, ["m"]) ? |e| HiddenForcedPageLevel(e)
+    Playwright.assert!(hidden.has_value("m"))?
+
+    # The same goes for a disabled select.
+    disabled = page.find("#disabled")
+    _ = Assert.err(disabled.select_option!([Value("no")])) ? |e| DisabledShouldFail(e)
+    Playwright.assert!(disabled.has_value("yes"))?
+    Assert.eq(disabled.select_option_with!([Value("no")], { force: Bool.True })?, ["no"]) ? |e| DisabledForced(e)
+
+    # Without `force` in the options, select_option_with! waits like
+    # select_option!: this select is enabled a moment after the click.
+    page.find("#enable-late").click!()?
+    Assert.eq(page.find("#late").select_option_with!([Value("two")], {})?, ["two"]) ? |e| EnabledLater(e)
 
     browser.close!()
 }
