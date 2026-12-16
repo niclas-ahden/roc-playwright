@@ -671,6 +671,7 @@ const route_test_page = `<!DOCTYPE html>
     <button id="fetch-later">Fetch the greeting in a while</button>
     <button id="fetch-twice">Fetch the greeting twice</button>
     <button id="post-large">Post a large greeting</button>
+    <button id="fetch-after-reply">Fetch the greeting after another reply</button>
     <p id="result">Nothing fetched yet</p>
     <script>
         // Both buttons hit the same URL, GET and POST, so a rule can be
@@ -694,6 +695,111 @@ const route_test_page = `<!DOCTYPE html>
         // 4 MiB, far past the 1 MiB of driver output basic-cli lets wait unread
         // by default: the route event carries the body, base64 encoded.
         document.getElementById('post-large').addEventListener('click', () => request({ method: 'POST', body: 'x'.repeat(4 * 1024 * 1024) }));
+        // Fires once the server has answered an earlier request, the way a
+        // chunk follows its probe. No timer of the page is involved, so it
+        // fires under a paused fake clock too.
+        document.getElementById('fetch-after-reply').addEventListener('click', () => {
+            document.getElementById('result').textContent = 'Waiting';
+            fetch('/api/slow').then(() => request());
+        });
+    </script>
+</body>
+</html>`;
+
+const select_test_page = `<!DOCTYPE html>
+<html>
+<head>
+    <title>Select Test</title>
+</head>
+<body>
+    <h1>Select Test</h1>
+    <select id="color">
+        <option value="r">Red</option>
+        <option value="g">Green</option>
+        <option value="b">Blue</option>
+    </select>
+    <select id="toppings" multiple>
+        <option value="ham">Ham</option>
+        <option value="olives">Olives</option>
+        <option value="cheese">Cheese</option>
+    </select>
+    <!-- The native select a custom dropdown keeps out of sight. -->
+    <select id="hidden" style="display: none">
+        <option value="s">Small</option>
+        <option value="m">Medium</option>
+        <option value="l">Large</option>
+    </select>
+    <select id="disabled" disabled>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+    </select>
+    <select id="late" disabled>
+        <option value="one">One</option>
+        <option value="two">Two</option>
+    </select>
+    <button id="enable-late">Enable the late select in a while</button>
+    <p id="inputs">inputs: 0</p>
+    <p id="changes">changes: 0</p>
+    <script>
+        let inputs = 0;
+        let changes = 0;
+        for (const select of document.querySelectorAll('select')) {
+            select.addEventListener('input', () => {
+                inputs++;
+                document.getElementById('inputs').textContent = 'inputs: ' + inputs;
+            });
+            select.addEventListener('change', () => {
+                changes++;
+                document.getElementById('changes').textContent = 'changes: ' + changes;
+            });
+        }
+        document.getElementById('enable-late').addEventListener('click', () => {
+            setTimeout(() => { document.getElementById('late').disabled = false; }, 300);
+        });
+    </script>
+</body>
+</html>`;
+
+const focus_test_page = `<!DOCTYPE html>
+<html>
+<head>
+    <title>Focus Test</title>
+</head>
+<body>
+    <h1>Focus Test</h1>
+    <input id="name" type="text">
+    <input id="email" type="text">
+    <p id="log"></p>
+    <script>
+        const log = [];
+        for (const id of ['name', 'email']) {
+            const input = document.getElementById(id);
+            for (const kind of ['focus', 'blur']) {
+                input.addEventListener(kind, () => {
+                    log.push(kind + ' ' + id);
+                    document.getElementById('log').textContent = log.join(', ');
+                });
+            }
+        }
+    </script>
+</body>
+</html>`;
+
+const clock_test_page = `<!DOCTYPE html>
+<html>
+<head>
+    <title>Clock Test</title>
+</head>
+<body>
+    <h1>Clock Test</h1>
+    <p id="loaded-at"></p>
+    <p id="timeout">waiting</p>
+    <p id="ticks">0</p>
+    <script>
+        document.getElementById('loaded-at').textContent = new Date().toISOString();
+        setTimeout(() => { document.getElementById('timeout').textContent = 'fired'; }, 5000);
+        let ticks = 0;
+        setInterval(() => { ticks++; document.getElementById('ticks').textContent = String(ticks); }, 1000);
     </script>
 </body>
 </html>`;
@@ -723,15 +829,27 @@ const routes = {
   "/mouse-test": mouse_test_page,
   "/file-upload": file_upload_page,
   "/route-test": route_test_page,
+  "/select-test": select_test_page,
+  "/focus-test": focus_test_page,
+  "/clock-test": clock_test_page,
 };
 
 http
   .createServer((req, res) => {
     const path = req.url.split("?")[0];
-    // The one non-HTML route: what /route-test fetches when nothing intercepts it.
+    // What /route-test fetches when nothing intercepts it.
     if (path === "/api/greeting") {
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       res.end(req.method === "POST" ? "greeting posted" : "hello from the server");
+      return;
+    }
+    // Answers late, so that what the page does on the reply happens while
+    // the test is already at its next step.
+    if (path === "/api/slow") {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        res.end("slow");
+      }, 300);
       return;
     }
     const body = routes[path];

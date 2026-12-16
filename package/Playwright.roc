@@ -90,6 +90,18 @@ Playwright :: [].{
 	## or [launch_page!]. Almost every function in this module takes one.
 	Page(err) : PlaywrightPage(err)
 
+	## The fake clock of a page's browser context: Playwright's `page.clock`.
+	## Returned by [Page.clock]. Every page of the context shares it.
+	Clock(err) : PlaywrightClock(err)
+
+	## A page's `localStorage` or `sessionStorage` for the origin it shows:
+	## Playwright's `page.localStorage` and `page.sessionStorage`. Returned by
+	## [Page.local_storage] and [Page.session_storage].
+	##
+	## The blank page a browser starts on has no storage, and every call on
+	## it is a `WebStorageError`. Navigate first.
+	WebStorage(err) : PlaywrightWebStorage(err)
+
 	## Which of a selector's matches an [Element] refers to. `Only` is what
 	## [Page.find] produces. `Nth` comes from [Elements.nth] and friends.
 	Which : [Only, Nth(I64)]
@@ -388,6 +400,59 @@ Playwright :: [].{
 		name : Str,
 		mime_type : Str,
 		buffer : List(U8),
+	}
+
+	# TODO: Let a string literal be a `ValueOrLabel` in an [OptionMatch], as
+	# a plain string is in Playwright, by giving the type a `from_quote`,
+	# once we know if https://github.com/roc-lang/roc/issues/13959 is an
+	# intentional design or a bug.
+
+	## One option for [select_option!] to select in a `<select>`, matched by
+	## its `value` attribute, its label (the text the user sees), either of
+	## the two (what Playwright does with a plain string), or its position
+	## from 0. One list can hold several kinds:
+	## `[Value("ham"), Label("Cheese")]`.
+	##
+	## A `<select multiple>` gets every match, and fails if an entry matches
+	## no option. A single select gets one option, the first on the page that
+	## any entry matches, and the other entries are not looked at. An empty
+	## list deselects everything.
+	OptionMatch : [Value(Str), Label(Str), ValueOrLabel(Str), Index(U64)]
+
+	## A point in time for [Clock]. Write it as a string literal holding an
+	## ISO 8601 date, or date and time: `"2024-02-02"`, `"2024-02-02T08:00"`,
+	## `"2024-02-02T08:00:00Z"` or `"2024-02-02T08:00:00.000+01:00"`. A
+	## literal that is not such a time, or names a day that does not exist,
+	## is a compile error. A date and time without `Z` or an offset is local
+	## time on the machine. A date alone is midnight UTC.
+	##
+	## A time worked out while the program runs is an `EpochMillis`, the
+	## milliseconds since 1970-01-01T00:00:00Z that JavaScript's `Date.now()`
+	## counts, or a `DateString`, any string that JavaScript's `Date` parses.
+	## The driver reads those, so one it cannot read is a `ClockError`.
+	ClockTime := [EpochMillis(I64), DateString(Str)].{
+		from_quote : Str -> Try(ClockTime, [BadQuotedBytes(Str)])
+		from_quote = |text|
+			match check_clock_time(text) {
+				Ok({}) => Ok(DateString(text))
+				Err(problem) => Err(BadQuotedBytes(problem))
+			}
+	}
+
+	## Options for [select_option_with!]. `force` defaults to `Bool.False`,
+	## applied the way [LaunchOptions] describes. With `force` set, the
+	## option is selected without waiting for the element to be visible and
+	## enabled, like Playwright's `force`. It is how to select in a native
+	## `<select>` that a custom dropdown keeps hidden. A disabled select is
+	## then changed too.
+	SelectOptions := {
+		force : Bool ?? Bool.False,
+	}
+
+	## One entry of a [WebStorage].
+	StorageItem : {
+		name : Str,
+		value : Str,
 	}
 
 	## How a routed request is answered (see [with_routes!]): one of the
@@ -705,7 +770,10 @@ Playwright :: [].{
 	## `body!` receives the page with the rules in force, and everything
 	## inside the block must go through that page: the rules travel with
 	## the value, so a command on the outer page would let a held request
-	## through to the server. When `body!` returns, with Ok or with Err,
+	## through to the server. The same goes for what was taken from the
+	## outer page before the block, an [Element], a [Clock] or a
+	## [WebStorage]: take it from the block's page again
+	## (`routed.clock()`). When `body!` returns, with Ok or with Err,
 	## the rules are removed again and its result is handed back, so a page
 	## never carries a stale rule and a test that fails halfway cannot
 	## leave the network broken for what follows. Blocks nest: the inner
@@ -1005,6 +1073,51 @@ Playwright :: [].{
 
 		exec_command!(page, message_bytes, |m| SetInputFilesError(m))
 	}
+
+	## Select options in a `<select>` element, waiting for it to be visible
+	## and enabled, and dispatch `input` and `change` events as a user's
+	## selection does: Playwright's `selectOption`, within the browser's
+	## [Timeout]. Each entry of the list is an [OptionMatch], which says how
+	## to find one option. Returns the values of the selected options.
+	##
+	## If no option matches before the timeout, it fails with
+	## `SelectOptionError` and the selection stays as it was. See
+	## [select_option_with!] for a select that is hidden.
+	##
+	## ```
+	## _ = Playwright.select_option!(page, "#color", [Value("blue")])?
+	## _ = Playwright.select_option!(page, "#color", [Label("Blue")])?
+	## selected = Playwright.select_option!(page, "#toppings", [Label("Ham"), Index(2)])?
+	## ```
+	select_option! : Page([SelectOptionError(Str), ..e]), Str, List(OptionMatch) => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option! = |page, selector, options| select_option_impl!(page, selector, options, Bool.False, Bool.False)
+
+	## [select_option!], with options: `force` to select in an element that
+	## is hidden or disabled.
+	##
+	## ```
+	## _ = Playwright.select_option_with!(page, "#size", [Value("l")], { force: Bool.True })?
+	## ```
+	select_option_with! : Page([SelectOptionError(Str), ..e]), Str, List(OptionMatch), SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option_with! = |page, selector, options, { force }| select_option_impl!(page, selector, options, Bool.False, force)
+
+	## Focus an element, firing `focus` and `focusin` on it (and `blur` on
+	## whatever had focus): Playwright's `focus`.
+	##
+	## ```
+	## Playwright.focus!(page, "#email")?
+	## ```
+	focus! : Page([FocusError(Str), ..e]), Str => Try({}, [FocusError(Str), ..e])
+	focus! = |page, selector| focus_impl!(page, selector, Bool.False)
+
+	## Take focus away from an element, firing `blur` and `focusout` on it:
+	## Playwright's `blur`. Nothing happens to an element without focus.
+	##
+	## ```
+	## Playwright.blur!(page, "#email")?
+	## ```
+	blur! : Page([BlurError(Str), ..e]), Str => Try({}, [BlurError(Str), ..e])
+	blur! = |page, selector| blur_impl!(page, selector, Bool.False)
 
 	## Focus an element and type text character by character (keydown/keyup per char).
 	## See [key_type_targetless!] for the page-level variant.
@@ -1834,6 +1947,10 @@ PlaywrightPage(err) := {
 	set_checked! = |page, selector, desired| Playwright.set_checked!(page, selector, desired)
 	fill! = |page, selector, value| Playwright.fill!(page, selector, value)
 	set_input_files! = |page, selector, input_files| Playwright.set_input_files!(page, selector, input_files)
+	select_option! = |page, selector, options| Playwright.select_option!(page, selector, options)
+	select_option_with! = |page, selector, options, with_options| Playwright.select_option_with!(page, selector, options, with_options)
+	focus! = |page, selector| Playwright.focus!(page, selector)
+	blur! = |page, selector| Playwright.blur!(page, selector)
 	key_type! = |page, selector, text| Playwright.key_type!(page, selector, text)
 	hover! = |page, selector| Playwright.hover!(page, selector)
 	is_visible! = |page, selector| Playwright.is_visible!(page, selector)
@@ -1882,6 +1999,43 @@ PlaywrightPage(err) := {
 	## ```
 	find_all : Page(err), Str -> Elements(err)
 	find_all = |page, selector| Elements.{ page, selector }
+
+	## The fake clock of the page's browser context, for testing code that
+	## reads the time or waits on timers. The page keeps the real clock
+	## until a [Clock] call changes it, usually [Clock.install!]. Lazy like
+	## [Page.find]: nothing is sent to the driver until you use it.
+	##
+	## Inside a [with_routes!] block, take the clock from the block's page
+	## (`routed.clock()`), like everything else in the block.
+	##
+	## ```
+	## clock = page.clock()
+	## clock.install_at!("2024-02-02T08:00:00Z")?
+	## clock.pause_at!("2024-02-02T10:00:00Z")?
+	## page.navigate!(url)?
+	## clock.run_for!(Duration.seconds(2))?
+	## assert!(page.find("#toast").is_hidden())?
+	## ```
+	clock : Page(err) -> Clock(err)
+	clock = |page| Clock.{ page }
+
+	## The page's `localStorage`, for the origin it shows. Lazy like
+	## [Page.find].
+	##
+	## ```
+	## token = page.local_storage().get_item!("token")?
+	## ```
+	local_storage : Page(err) -> WebStorage(err)
+	local_storage = |page| WebStorage.{ page, kind: Local }
+
+	## The page's `sessionStorage`, for the origin it shows. Lazy like
+	## [Page.find].
+	##
+	## ```
+	## page.session_storage().set_item!("step", "2")?
+	## ```
+	session_storage : Page(err) -> WebStorage(err)
+	session_storage = |page| WebStorage.{ page, kind: Session }
 
 	## Claims about the page itself, for [assert!]. Asserting one
 	## re-checks the page until it holds or the timeout expires (the
@@ -2038,6 +2192,18 @@ PlaywrightElement(err) := {
 
 	bounding_box! : Element([BoundingBoxError(Str), ElementNotFound, ElementNotVisible, WaitForTimeout(Str), ..e]) => Try(BoundingBox, [BoundingBoxError(Str), ElementNotFound, ElementNotVisible, WaitForTimeout(Str), ..e])
 	bounding_box! = |el| bounding_box_impl!(el.page, Playwright.resolve(el), Bool.True)
+
+	select_option! : Element([SelectOptionError(Str), ..e]), List(OptionMatch) => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option! = |el, options| select_option_impl!(el.page, Playwright.resolve(el), options, Bool.True, Bool.False)
+
+	select_option_with! : Element([SelectOptionError(Str), ..e]), List(OptionMatch), SelectOptions => Try(List(Str), [SelectOptionError(Str), ..e])
+	select_option_with! = |el, options, { force }| select_option_impl!(el.page, Playwright.resolve(el), options, Bool.True, force)
+
+	focus! : Element([FocusError(Str), ..e]) => Try({}, [FocusError(Str), ..e])
+	focus! = |el| focus_impl!(el.page, Playwright.resolve(el), Bool.True)
+
+	blur! : Element([BlurError(Str), ..e]) => Try({}, [BlurError(Str), ..e])
+	blur! = |el| blur_impl!(el.page, Playwright.resolve(el), Bool.True)
 
 	## The one descendant matching `selector`.
 	find : Element(err), Str -> Element(err)
@@ -2333,6 +2499,196 @@ PlaywrightElement(err) := {
 				_ => "${sel}: expected to be disabled, but no element matched the selector"
 			})
 		},
+	}
+
+	## The element has focus, like Playwright's `toBeFocused`.
+	is_focused : Element(AssertError(e)) -> Claim(AssertError(e))
+	is_focused = |el| Claim.{
+		run!: |t| {
+			sel = Playwright.resolve(el)
+			expect_state_impl!(el.page, t, sel, "to.be.focused", Bool.False, |r| match r {
+				Received(got) => "${sel}: expected to be focused, but it is ${got}"
+				_ => "${sel}: expected to be focused, but no element matched the selector"
+			})
+		},
+	}
+
+	## The element does not have focus. A missing element fails this claim,
+	## like the other `not_` claims.
+	is_not_focused : Element(AssertError(e)) -> Claim(AssertError(e))
+	is_not_focused = |el| Claim.{
+		run!: |t| {
+			sel = Playwright.resolve(el)
+			expect_state_impl!(el.page, t, sel, "to.be.focused", Bool.True, |r| match r {
+				Received(got) => "${sel}: expected not to be focused, but it is ${got}"
+				_ => "${sel}: expected not to be focused, but no element matched the selector"
+			})
+		},
+	}
+}
+
+PlaywrightClock(err) := {
+	page : Page(err),
+}.{
+	## Install the fake clock, starting at the current time: Playwright's
+	## `clock.install()`. It replaces `Date`, `setTimeout`, `setInterval`,
+	## `requestAnimationFrame`, `performance.now()` and the other timer APIs
+	## in every page of the context. Install it before the page loads
+	## (before [Page.navigate!]) so the page's code sees the fake timers from
+	## the start. The clock then keeps advancing with real time. [pause_at!]
+	## pauses it, so that it advances only with [run_for!] and
+	## [fast_forward!], which gives a test exact times.
+	install! : Clock([ClockError(Str), ..e]) => Try({}, [ClockError(Str), ..e])
+	install! = |clock| clock_command!(clock, "clockInstall", {})
+
+	## [install!], starting at `time`, a [ClockTime]: Playwright's
+	## `clock.install({ time })`.
+	##
+	## ```
+	## clock.install_at!("2024-02-02T08:00:00Z")?
+	## ```
+	install_at! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
+	install_at! = |clock, time| clock_time_command!(clock, "clockInstall", time)
+
+	## Move the clock forward by a length of time, firing each due timer at
+	## most once, as when a laptop wakes from sleep: Playwright's
+	## `clock.fastForward()`. The length of time is anything with a
+	## `to_millis` method, like the `Duration` of basic-cli:
+	##
+	## ```
+	## clock.fast_forward!(Duration.seconds(10))?
+	## ```
+	##
+	## Playwright's clock keeps it in a signed 32-bit number of milliseconds,
+	## so more than 24.8 days is a `ClockError`.
+	fast_forward! : Clock([ClockError(Str), ..e]), span => Try({}, [ClockError(Str), ..e]) where [span.to_millis : span -> U64]
+	fast_forward! = |clock, span|
+		match span.to_millis().to_i32_try() {
+			Ok(millis) => clock_command!(clock, "clockFastForward", { ticksNumber: millis })
+			Err(OutOfRange) => Err(ClockError("The clock can be moved forward by 24.8 days at most."))
+		}
+
+	## Advance the clock by a length of time, firing every timer due on the
+	## way, in order and as often as it repeats: Playwright's
+	## `clock.runFor()`. The length of time is anything with a `to_millis`
+	## method, as for [fast_forward!].
+	##
+	## ```
+	## clock.run_for!(Duration.seconds(5))?
+	## ```
+	run_for! : Clock([ClockError(Str), ..e]), span => Try({}, [ClockError(Str), ..e]) where [span.to_millis : span -> U64]
+	run_for! = |clock, span| clock_command!(clock, "clockRunFor", { ticksNumber: span.to_millis() })
+
+	## Move the clock to `time`, firing the timers due before it, and pause:
+	## no timer fires until [run_for!], [fast_forward!] or [resume!].
+	## Playwright's `clock.pauseAt()`. A `time` the clock has already passed
+	## is a `ClockError`.
+	##
+	## ```
+	## clock.pause_at!("2024-02-02T10:00:00Z")?
+	## ```
+	pause_at! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
+	pause_at! = |clock, time| clock_time_command!(clock, "clockPauseAt", time)
+
+	## Resume a paused clock, so it advances with real time again:
+	## Playwright's `clock.resume()`.
+	resume! : Clock([ClockError(Str), ..e]) => Try({}, [ClockError(Str), ..e])
+	resume! = |clock| clock_command!(clock, "clockResume", {})
+
+	## Make `Date.now()` and `new Date()` always return `time`, while timers
+	## keep running: Playwright's `clock.setFixedTime()`. Needs no
+	## [install!].
+	##
+	## ```
+	## clock.set_fixed_time!("2024-02-02T10:00:00Z")?
+	## ```
+	set_fixed_time! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
+	set_fixed_time! = |clock, time| clock_time_command!(clock, "clockSetFixedTime", time)
+
+	## Set the wall-clock time to `time` without firing any timer, as when
+	## the user changes the system clock: Playwright's
+	## `clock.setSystemTime()`.
+	##
+	## ```
+	## clock.set_system_time!(EpochMillis(1_893_456_000_000))?
+	## ```
+	set_system_time! : Clock([ClockError(Str), ..e]), ClockTime => Try({}, [ClockError(Str), ..e])
+	set_system_time! = |clock, time| clock_time_command!(clock, "clockSetSystemTime", time)
+}
+
+PlaywrightWebStorage(err) := {
+	page : Page(err),
+	kind : [Local, Session],
+}.{
+	## The value stored under `name`, or `StorageItemNotFound`:
+	## Playwright's `getItem`.
+	##
+	## ```
+	## theme = page.local_storage().get_item!("theme")?
+	## ```
+	get_item! : WebStorage([WebStorageError(Str), StorageItemNotFound, UnexpectedStringResponse(Str), ..e]), Str => Try(Str, [WebStorageError(Str), StorageItemNotFound, UnexpectedStringResponse(Str), ..e])
+	get_item! = |storage, name| {
+		page = storage.page
+		params = { kind: storage_kind_str(storage.kind), name }
+		msg = encode_request(msg_id, page.page_guid, "webStorageGetItem", params, NoDeadline)
+		exec_string_command!(page, msg, |m| WebStorageError(m), StorageItemNotFound)
+	}
+
+	## Every item in the storage, in the browser's order: Playwright's
+	## `items`.
+	##
+	## ```
+	## items = page.session_storage().items!()?
+	## # [{ name: "step", value: "2" }]
+	## ```
+	items! : WebStorage([WebStorageError(Str), ..e]) => Try(List(StorageItem), [WebStorageError(Str), ..e])
+	items! = |storage| {
+		page = storage.page
+		params = { kind: storage_kind_str(storage.kind) }
+		msg = encode_request(msg_id, page.page_guid, "webStorageItems", params, NoDeadline)
+		link = send_to_page!(page, msg)?
+		read_until_id!(link, msg_id, |bytes| decode_storage_items(bytes))
+	}
+
+	## Store `value` under `name`, replacing what was there: Playwright's
+	## `setItem`.
+	##
+	## ```
+	## page.local_storage().set_item!("theme", "dark")?
+	## ```
+	set_item! : WebStorage([WebStorageError(Str), ..e]), Str, Str => Try({}, [WebStorageError(Str), ..e])
+	set_item! = |storage, name, value| {
+		page = storage.page
+		params = { kind: storage_kind_str(storage.kind), name, value }
+		msg = encode_request(msg_id, page.page_guid, "webStorageSetItem", params, NoDeadline)
+		exec_command!(page, msg, |m| WebStorageError(m))
+	}
+
+	## Remove the item stored under `name`, if any: Playwright's
+	## `removeItem`.
+	##
+	## ```
+	## page.local_storage().remove_item!("theme")?
+	## ```
+	remove_item! : WebStorage([WebStorageError(Str), ..e]), Str => Try({}, [WebStorageError(Str), ..e])
+	remove_item! = |storage, name| {
+		page = storage.page
+		params = { kind: storage_kind_str(storage.kind), name }
+		msg = encode_request(msg_id, page.page_guid, "webStorageRemoveItem", params, NoDeadline)
+		exec_command!(page, msg, |m| WebStorageError(m))
+	}
+
+	## Remove every item: Playwright's `clear`.
+	##
+	## ```
+	## page.session_storage().clear!()?
+	## ```
+	clear! : WebStorage([WebStorageError(Str), ..e]) => Try({}, [WebStorageError(Str), ..e])
+	clear! = |storage| {
+		page = storage.page
+		params = { kind: storage_kind_str(storage.kind) }
+		msg = encode_request(msg_id, page.page_guid, "webStorageClear", params, NoDeadline)
+		exec_command!(page, msg, |m| WebStorageError(m))
 	}
 }
 
@@ -2691,6 +3047,32 @@ FillParams : {
 	selector : Str,
 	value : Str,
 	strict : Bool,
+}
+
+SelectOptionParams : {
+	selector : Str,
+	strict : Bool,
+	force : Bool,
+	options : List(SelectOptionEntry),
+}
+
+# One option as selectOption takes it. The encoder leaves a `Missing` field
+# out, so each entry carries the one field of its kind.
+SelectOptionEntry : {
+	valueOrLabel : Try(Str, [Missing]),
+	value : Try(Str, [Missing]),
+	label : Try(Str, [Missing]),
+	index : Try(U64, [Missing]),
+}
+
+SelectOptionResponse : {
+	result : Try({ values : List(Str) }, [Missing]),
+	error : Try(ResponseError, [Missing]),
+}
+
+StorageItemsResponse : {
+	result : Try({ items : List({ name : Str, value : Str }) }, [Missing]),
+	error : Try(ResponseError, [Missing]),
 }
 
 PressSequentiallyParams : {
@@ -3169,6 +3551,256 @@ hover_impl! = |page, selector, strict| {
 	params = { selector, strict }
 	msg = encode_request(msg_id, page.frame_guid, "hover", params, page_deadline(page))
 	exec_command!(page, msg, |m| HoverError(m))
+}
+
+focus_impl! = |page, selector, strict| {
+	params : SelectorParams
+	params = { selector, strict }
+	msg = encode_request(msg_id, page.frame_guid, "focus", params, page_deadline(page))
+	exec_command!(page, msg, |m| FocusError(m))
+}
+
+blur_impl! = |page, selector, strict| {
+	params : SelectorParams
+	params = { selector, strict }
+	msg = encode_request(msg_id, page.frame_guid, "blur", params, page_deadline(page))
+	exec_command!(page, msg, |m| BlurError(m))
+}
+
+# An empty list of options deselects everything: the driver takes it like
+# the missing `options` that Playwright's own client sends for that.
+select_option_impl! = |page, selector, options, strict, force| {
+	params : SelectOptionParams
+	params = { selector, strict, force, options: options.map(select_option_entry) }
+	msg = encode_request(msg_id, page.frame_guid, "selectOption", params, page_deadline(page))
+	link = send_to_page!(page, msg)?
+	read_until_id!(link, msg_id, |bytes| decode_selected_values(bytes))
+}
+
+select_option_entry : Playwright.OptionMatch -> SelectOptionEntry
+select_option_entry = |option| match option {
+	Value(value) => { valueOrLabel: Err(Missing), value: Ok(value), label: Err(Missing), index: Err(Missing) }
+	Label(label) => { valueOrLabel: Err(Missing), value: Err(Missing), label: Ok(label), index: Err(Missing) }
+	ValueOrLabel(text) => { valueOrLabel: Ok(text), value: Err(Missing), label: Err(Missing), index: Err(Missing) }
+	Index(index) => { valueOrLabel: Err(Missing), value: Err(Missing), label: Err(Missing), index: Ok(index) }
+}
+
+decode_selected_values : List(U8) -> Try(List(Str), [SelectOptionError(Str)])
+decode_selected_values = |bytes| {
+	decoded : Try(SelectOptionResponse, [DecodeError])
+	decoded = decode_json(bytes)
+	match decoded {
+		Ok(response) =>
+			match response.error {
+				Ok(err) => Err(SelectOptionError(err.error.message))
+				Err(_) =>
+					match response.result {
+						Ok(result) => Ok(result.values)
+						Err(_) => Err(SelectOptionError(raw_message(bytes)))
+					}
+				}
+		Err(_) => Err(SelectOptionError(raw_message(bytes)))
+	}
+}
+
+# The clock commands go to the page's browser context, which owns the clock.
+# Their replies are read with the page's routes, so a request held by
+# with_routes! still gets its answer while a command waits. None of them
+# waits on the page, so none has a timeout, as in Playwright's own client.
+clock_command! = |clock, method, params| {
+	page = clock.page
+	msg = encode_request(msg_id, page.context.context_guid, method, params, NoDeadline)
+	exec_command!(page, msg, |m| ClockError(m))
+}
+
+clock_time_command! = |clock, method, time|
+	match time {
+		EpochMillis(ms) => clock_command!(clock, method, { timeNumber: ms })
+		# The driver reads an empty string as 1970-01-01.
+		DateString(text) if text.is_empty() => Err(ClockError("Invalid date: the string is empty"))
+		DateString(text) => clock_command!(clock, method, { timeString: text })
+	}
+
+clock_time_shape : Str
+clock_time_shape = "Write a date like \"2024-02-02\", or a date and time like \"2024-02-02T08:00\", \"2024-02-02T08:00:00Z\" or \"2024-02-02T08:00:00.000+01:00\"."
+
+# What is wrong with a [ClockTime] literal, if anything. It takes the ISO
+# 8601 forms that every JavaScript engine reads alike: a date, then
+# optionally `T` and a time of day, then optionally `Z` or an offset. The
+# days are counted here, since the driver reads February 30 as March 2.
+check_clock_time : Str -> Try({}, Str)
+check_clock_time = |text| {
+	bytes = Str.to_utf8(text)
+	year = digits_at(bytes, 0, 4) ? |_| clock_time_shape
+	month = digits_at(bytes, 5, 2) ? |_| clock_time_shape
+	day = digits_at(bytes, 8, 2) ? |_| clock_time_shape
+	if bytes.get(4) != Ok(45) or bytes.get(7) != Ok(45) {
+		Err(clock_time_shape)
+	} else if month < 1 or month > 12 {
+		Err("There is no month ${month.to_str()}.")
+	} else if day < 1 or day > days_in_month(year, month) {
+		Err("There is no day ${day.to_str()} in month ${month.to_str()} of the year ${year.to_str()}.")
+	} else {
+		match bytes.get(10) {
+			Err(_) => Ok({})
+			Ok(84) => check_time_of_day(bytes.drop_first(11))
+			Ok(_) => Err(clock_time_shape)
+		}
+	}
+}
+
+# Hours and minutes, and what may follow them: seconds, then a fraction of
+# a second in one to three digits, then the zone.
+check_time_of_day : List(U8) -> Try({}, Str)
+check_time_of_day = |bytes| {
+	hour = digits_at(bytes, 0, 2) ? |_| clock_time_shape
+	minute = digits_at(bytes, 3, 2) ? |_| clock_time_shape
+	if bytes.get(2) != Ok(58) {
+		Err(clock_time_shape)
+	} else if hour > 23 {
+		Err("There is no hour ${hour.to_str()}. A day ends at 23:59.")
+	} else if minute > 59 {
+		Err("There is no minute ${minute.to_str()}.")
+	} else if bytes.get(5) != Ok(58) {
+		check_zone(bytes.drop_first(5))
+	} else {
+		second = digits_at(bytes, 6, 2) ? |_| clock_time_shape
+		if second > 59 {
+			Err("There is no second ${second.to_str()}.")
+		} else if bytes.get(8) != Ok(46) {
+			check_zone(bytes.drop_first(8))
+		} else {
+			fraction = count_leading_digits(bytes.drop_first(9))
+			if fraction >= 1 and fraction <= 3 {
+				check_zone(bytes.drop_first(9 + fraction))
+			} else {
+				Err(clock_time_shape)
+			}
+		}
+	}
+}
+
+# Nothing, `Z`, or an offset like `+01:00`, and then the end.
+check_zone : List(U8) -> Try({}, Str)
+check_zone = |bytes|
+	match bytes.first() {
+		Err(_) => Ok({})
+		Ok(90) => if bytes.len() == 1 { Ok({}) } else { Err(clock_time_shape) }
+		Ok(sign) if sign == 43 or sign == 45 => {
+			hour = digits_at(bytes, 1, 2) ? |_| clock_time_shape
+			minute = digits_at(bytes, 4, 2) ? |_| clock_time_shape
+			if bytes.get(3) != Ok(58) or bytes.len() != 6 {
+				Err(clock_time_shape)
+			} else if hour > 23 or minute > 59 {
+				Err("There is no offset of ${hour.to_str()} hours and ${minute.to_str()} minutes.")
+			} else {
+				Ok({})
+			}
+		}
+
+		Ok(_) => Err(clock_time_shape)
+	}
+
+days_in_month : U64, U64 -> U64
+days_in_month = |year, month|
+	if month == 2 {
+		if (year % 4 == 0 and year % 100 != 0) or year % 400 == 0 { 29 } else { 28 }
+	} else if month == 4 or month == 6 or month == 9 or month == 11 {
+		30
+	} else {
+		31
+	}
+
+# The number that `count` digits spell, starting at index `from`.
+digits_at : List(U8), U64, U64 -> Try(U64, [NotDigits])
+digits_at = |bytes, from, count| read_digits(bytes.drop_first(from), count, 0)
+
+read_digits : List(U8), U64, U64 -> Try(U64, [NotDigits])
+read_digits = |bytes, count, so_far|
+	if count == 0 {
+		Ok(so_far)
+	} else {
+		match bytes.first() {
+			Ok(byte) if byte >= 48 and byte <= 57 => read_digits(bytes.drop_first(1), count - 1, so_far * 10 + (byte - 48).to_u64())
+			_ => Err(NotDigits)
+		}
+	}
+
+count_leading_digits : List(U8) -> U64
+count_leading_digits = |bytes|
+	match bytes.first() {
+		Ok(byte) if byte >= 48 and byte <= 57 => 1 + count_leading_digits(bytes.drop_first(1))
+		_ => 0
+	}
+
+expect check_clock_time("2024-02-02") == Ok({})
+expect check_clock_time("2024-02-02T08:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.5") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.123Z") == Ok({})
+expect check_clock_time("2024-02-02T08:00+01:00") == Ok({})
+expect check_clock_time("2024-02-02T08:00:00.000-05:30") == Ok({})
+expect check_clock_time("2024-02-29") == Ok({})
+expect check_clock_time("2000-02-29") == Ok({})
+expect check_clock_time("9999-12-31T23:59:59.999+23:59") == Ok({})
+expect check_clock_time("") == Err(clock_time_shape)
+expect check_clock_time("the day after tomorrow") == Err(clock_time_shape)
+expect check_clock_time("Feb 2, 2024") == Err(clock_time_shape)
+expect check_clock_time("2024-2-2") == Err(clock_time_shape)
+expect check_clock_time("2024/02/02") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02 08:00") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00.") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00.1234") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00:00Zulu") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00+0100") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02T08:00+01:00 ") == Err(clock_time_shape)
+expect check_clock_time("2024-02-02Z") == Err(clock_time_shape)
+expect check_clock_time("2024-13-01") == Err("There is no month 13.")
+expect check_clock_time("2024-00-01") == Err("There is no month 0.")
+expect check_clock_time("2024-01-00") == Err("There is no day 0 in month 1 of the year 2024.")
+expect check_clock_time("2023-02-29") == Err("There is no day 29 in month 2 of the year 2023.")
+expect check_clock_time("1900-02-29") == Err("There is no day 29 in month 2 of the year 1900.")
+expect check_clock_time("2024-04-31") == Err("There is no day 31 in month 4 of the year 2024.")
+expect check_clock_time("2024-02-02T24:00") == Err("There is no hour 24. A day ends at 23:59.")
+expect check_clock_time("2024-02-02T08:60") == Err("There is no minute 60.")
+expect check_clock_time("2024-02-02T08:00:60") == Err("There is no second 60.")
+expect check_clock_time("2024-02-02T08:00+24:00") == Err("There is no offset of 24 hours and 0 minutes.")
+expect match Playwright.ClockTime.from_quote("2024-02-02T08:00:00Z") {
+	Ok(DateString(text)) => text == "2024-02-02T08:00:00Z"
+	_ => Bool.False
+}
+expect match Playwright.ClockTime.from_quote("2023-02-29") {
+	Err(BadQuotedBytes(problem)) => problem == "There is no day 29 in month 2 of the year 2023."
+	_ => Bool.False
+}
+
+storage_kind_str : [Local, Session] -> Str
+storage_kind_str = |kind| match kind {
+	Local => "local"
+	Session => "session"
+}
+
+decode_storage_items : List(U8) -> Try(List(Playwright.StorageItem), [WebStorageError(Str)])
+decode_storage_items = |bytes| {
+	decoded : Try(StorageItemsResponse, [DecodeError])
+	decoded = decode_json(bytes)
+	match decoded {
+		Ok(response) =>
+			match response.error {
+				Ok(err) => Err(WebStorageError(err.error.message))
+				Err(_) =>
+					match response.result {
+						Ok(result) => Ok(result.items)
+						Err(_) => Err(WebStorageError(raw_message(bytes)))
+					}
+				}
+		Err(_) => Err(WebStorageError(raw_message(bytes)))
+	}
 }
 
 text_content_impl! = |page, selector, strict| {
@@ -4352,19 +4984,23 @@ take_held_expression = |above|
 # Takes everything, but resolves only once at least one request is held, or
 # the deadline (in milliseconds) has passed. While this promise is pending
 # the loop that awaits it keeps writing down the `route` events that arrive,
-# so a request the page fires later is seen without a second command.
+# so a request the page fires later is seen without a second command. The
+# wait runs on the browser's own timers, which a fake [Clock] keeps in
+# `__pwClock.builtins`: the page's `Date` and `setTimeout` stand still
+# while the clock is paused.
 await_held_expression : U64 -> Str
 await_held_expression = |deadline_ms|
 	Str.join_with(
 		[
 			"new Promise((resolve) => {",
-			"    const started = Date.now();",
+			"    const real = (globalThis.__pwClock && globalThis.__pwClock.builtins) || globalThis;",
+			"    const started = real.Date.now();",
 			"    const take = ${take_held_js(0)};",
 			"    const check = () => {",
-			"        if ((window.__roc_playwright_held || []).length > 0 || Date.now() - started > ${deadline_ms.to_str()}) {",
+			"        if ((window.__roc_playwright_held || []).length > 0 || real.Date.now() - started > ${deadline_ms.to_str()}) {",
 			"            resolve(JSON.stringify(take()));",
 			"        } else {",
-			"            setTimeout(check, 10);",
+			"            real.setTimeout(check, 10);",
 			"        }",
 			"    };",
 			"    check();",

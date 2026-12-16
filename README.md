@@ -6,7 +6,7 @@ Browser automation in Roc using Playwright. We communicate with Playwright using
 
 ```roc
 app [main!] {
-	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.32.0/3MnQnCrtfe6XS5qx58MnAGU6iWk8i1N24MYfoejcWeax.tar.zst",
+	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 	playwright: "https://github.com/niclas-ahden/roc-playwright/releases/download/0.15.2/BFCzMMp3DePaKT1sLy1m38p7qS5QB3okSVoFy6A1Y3Jf.tar.zst",
 }
 
@@ -82,6 +82,39 @@ page.with_routes!([{ pattern: "**/todos", method: POST, action: Hold }], |routed
 ```
 
 Patterns are Playwright's URL globs (`*`, `**/`, `{a,b}` with `\` to escape) matched against the whole URL, query string included: a request for `/reviews.json?limit=20` needs `**/reviews.json*`.
+
+## Fake clock
+
+`page.clock()` is Playwright's `page.clock`: a fake clock for the page's browser context, so a test can check a toast that hides after five seconds, or a date picker on a fixed day, without waiting or racing real time. Install it before the page loads. An installed clock keeps advancing with real time, so pause it, then advance it yourself:
+
+```roc
+clock = page.clock()
+clock.install_at!("2024-02-02T08:00:00Z")?
+clock.pause_at!("2024-02-02T10:00:00Z")?
+page.navigate!("http://localhost:8000/")?
+page.find("#save").click!()?
+clock.run_for!(Duration.seconds(5))?
+assert!(page.find(".toast").is_hidden())?
+```
+
+`run_for!` fires every timer due on the way, `fast_forward!` fires each due timer once (as when a laptop wakes from sleep), `pause_at!` and `resume!` pause and resume the clock, and `set_fixed_time!` and `set_system_time!` change what `Date` says.
+
+A time is a string literal holding an ISO 8601 date, or date and time, and the compiler checks it: `"2024-02-30"` does not compile. A time worked out while the program runs is `EpochMillis(millis)` or `DateString(text)`.
+
+`run_for!` and `fast_forward!` take a length of time, which is anything with a `to_millis` method, like the `Duration` of basic-cli.
+
+Inside a `with_routes!` block, take the clock from the block's page, like everything else in the block: `routed.clock().run_for!(Duration.seconds(5))?`.
+
+## Web storage
+
+`page.local_storage()` and `page.session_storage()` read and write the page's storage for the origin it shows, through Playwright's own web storage calls rather than JavaScript strings:
+
+```roc
+page.find("#theme-toggle").click!()?
+theme = page.local_storage().get_item!("theme")?
+```
+
+`get_item!` fails with `StorageItemNotFound` when no item has that name. `items!`, `set_item!`, `remove_item!` and `clear!` do the rest.
 
 ## Documentation
 
