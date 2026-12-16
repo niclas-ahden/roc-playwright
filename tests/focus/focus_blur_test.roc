@@ -66,6 +66,23 @@ main! = |_args| {
     Playwright.blur!(page, "#name")?
     Assert.eq(page.text_content!("#log")?, "focus name, blur name, focus email, blur email") ? |e| BlurWithoutFocus(e)
 
+    # The element methods take one element and say so when the selector
+    # matches several. The page-level functions take the first.
+    match page.find("input").focus!() {
+        Err(FocusError(message)) => Assert.contains(message, "strict mode violation") ? |e| StrictFocusMessage(e)
+        _ => Err(SeveralInputsShouldFailFocus)?
+    }
+    Playwright.assert!(name.is_not_focused())?
+    Playwright.focus!(page, "input")?
+    Playwright.assert!(name.is_focused())?
+    match page.find("input").blur!() {
+        Err(BlurError(message)) => Assert.contains(message, "strict mode violation") ? |e| StrictBlurMessage(e)
+        _ => Err(SeveralInputsShouldFailBlur)?
+    }
+    Playwright.assert!(name.is_focused())?
+    Playwright.blur!(page, "input")?
+    Playwright.assert!(name.is_not_focused())?
+
     # A failed assertion names the state the driver saw.
     match Playwright.assert_with!(name.is_focused(), { timeout: TimeoutMilliseconds(200) }) {
         Err(AssertionFailed(msg)) => Assert.eq(msg.contains("expected to be focused, but it is inactive"), Bool.True) ? |e| FailureMessage(e)
