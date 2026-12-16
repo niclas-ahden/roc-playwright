@@ -767,7 +767,10 @@ Playwright :: [].{
 	## `body!` receives the page with the rules in force, and everything
 	## inside the block must go through that page: the rules travel with
 	## the value, so a command on the outer page would let a held request
-	## through to the server. When `body!` returns, with Ok or with Err,
+	## through to the server. The same goes for what was taken from the
+	## outer page before the block, an [Element], a [Clock] or a
+	## [WebStorage]: take it from the block's page again
+	## (`routed.clock()`). When `body!` returns, with Ok or with Err,
 	## the rules are removed again and its result is handed back, so a page
 	## never carries a stale rule and a test that fails halfway cannot
 	## leave the network broken for what follows. Blocks nest: the inner
@@ -1998,6 +2001,9 @@ PlaywrightPage(err) := {
 	## reads the time or waits on timers. The page keeps the real clock
 	## until a [Clock] call changes it, usually [Clock.install!]. Lazy like
 	## [Page.find]: nothing is sent to the driver until you use it.
+	##
+	## Inside a [with_routes!] block, take the clock from the block's page
+	## (`routed.clock()`), like everything else in the block.
 	##
 	## ```
 	## clock = page.clock()
@@ -4950,19 +4956,23 @@ take_held_expression = |above|
 # Takes everything, but resolves only once at least one request is held, or
 # the deadline (in milliseconds) has passed. While this promise is pending
 # the loop that awaits it keeps writing down the `route` events that arrive,
-# so a request the page fires later is seen without a second command.
+# so a request the page fires later is seen without a second command. The
+# wait runs on the browser's own timers, which a fake [Clock] keeps in
+# `__pwClock.builtins`: the page's `Date` and `setTimeout` stand still
+# while the clock is paused.
 await_held_expression : U64 -> Str
 await_held_expression = |deadline_ms|
 	Str.join_with(
 		[
 			"new Promise((resolve) => {",
-			"    const started = Date.now();",
+			"    const real = (globalThis.__pwClock && globalThis.__pwClock.builtins) || globalThis;",
+			"    const started = real.Date.now();",
 			"    const take = ${take_held_js(0)};",
 			"    const check = () => {",
-			"        if ((window.__roc_playwright_held || []).length > 0 || Date.now() - started > ${deadline_ms.to_str()}) {",
+			"        if ((window.__roc_playwright_held || []).length > 0 || real.Date.now() - started > ${deadline_ms.to_str()}) {",
 			"            resolve(JSON.stringify(take()));",
 			"        } else {",
-			"            setTimeout(check, 10);",
+			"            real.setTimeout(check, 10);",
 			"        }",
 			"    };",
 			"    check();",

@@ -671,6 +671,7 @@ const route_test_page = `<!DOCTYPE html>
     <button id="fetch-later">Fetch the greeting in a while</button>
     <button id="fetch-twice">Fetch the greeting twice</button>
     <button id="post-large">Post a large greeting</button>
+    <button id="fetch-after-reply">Fetch the greeting after another reply</button>
     <p id="result">Nothing fetched yet</p>
     <script>
         // Both buttons hit the same URL, GET and POST, so a rule can be
@@ -694,6 +695,13 @@ const route_test_page = `<!DOCTYPE html>
         // 4 MiB, far past the 1 MiB of driver output basic-cli lets wait unread
         // by default: the route event carries the body, base64 encoded.
         document.getElementById('post-large').addEventListener('click', () => request({ method: 'POST', body: 'x'.repeat(4 * 1024 * 1024) }));
+        // Fires once the server has answered an earlier request, the way a
+        // chunk follows its probe. No timer of the page is involved, so it
+        // fires under a paused fake clock too.
+        document.getElementById('fetch-after-reply').addEventListener('click', () => {
+            document.getElementById('result').textContent = 'Waiting';
+            fetch('/api/slow').then(() => request());
+        });
     </script>
 </body>
 </html>`;
@@ -829,10 +837,19 @@ const routes = {
 http
   .createServer((req, res) => {
     const path = req.url.split("?")[0];
-    // The one non-HTML route: what /route-test fetches when nothing intercepts it.
+    // What /route-test fetches when nothing intercepts it.
     if (path === "/api/greeting") {
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       res.end(req.method === "POST" ? "greeting posted" : "hello from the server");
+      return;
+    }
+    // Answers late, so that what the page does on the reply happens while
+    // the test is already at its next step.
+    if (path === "/api/slow") {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        res.end("slow");
+      }, 300);
       return;
     }
     const body = routes[path];

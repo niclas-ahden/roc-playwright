@@ -103,6 +103,8 @@ A time is a string literal holding an ISO 8601 date, or date and time, and the c
 
 `run_for!` and `fast_forward!` take a length of time, which is anything with a `to_millis` method, like the `Duration` of basic-cli.
 
+Inside a `with_routes!` block, take the clock from the block's page, like everything else in the block: `routed.clock().run_for!(Duration.seconds(5))?`.
+
 ## Web storage
 
 `page.local_storage()` and `page.session_storage()` read and write the page's storage for the origin it shows, through Playwright's own web storage calls rather than JavaScript strings:
