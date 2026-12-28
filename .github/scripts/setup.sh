@@ -10,7 +10,7 @@
 # different protocols.
 set -euo pipefail
 
-PLAYWRIGHT_VERSION=1.64.1
+PLAYWRIGHT_VERSION=1.65.2
 
 npm install -g "playwright@$PLAYWRIGHT_VERSION"
 

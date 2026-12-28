@@ -25,12 +25,14 @@ concurrency:
   group: nightly-roc
   cancel-in-progress: false
 
+# The macOS legs stay on GitHub's Mac. The leak check looks at every process
+# on the machine, and our own Mac runs other repositories' browser tests too.
 jobs:
   # Looks up the latest release and the latest Roc nightly, once, so every leg
   # runs the exact same nightly against the exact same release.
   roc-versions:
     name: 'Required: look up the release and the latest Roc'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v5
     with:
       release: true
 
@@ -77,7 +79,7 @@ jobs:
     name: 'Required: latest Roc'
     needs: [roc-versions, hooks]
     if: needs.hooks.outputs.present == 'true'
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: roc-playwright ${{ needs.roc-versions.outputs.release }} on ${{ needs.roc-versions.outputs.nightly }}
@@ -91,7 +93,7 @@ jobs:
     name: 'Optional: latest Roc, other backends'
     needs: [roc-versions, hooks]
     if: needs.hooks.outputs.present == 'true'
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: roc-playwright ${{ needs.roc-versions.outputs.release }} on ${{ needs.roc-versions.outputs.nightly }}
@@ -106,7 +108,7 @@ jobs:
     name: 'Required: Roc release'
     needs: [roc-versions, hooks]
     if: needs.hooks.outputs.present == 'true' && needs.roc-versions.outputs.roc_release != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.roc_release }}
       label: roc-playwright ${{ needs.roc-versions.outputs.release }} on Roc ${{ needs.roc-versions.outputs.roc_release }}
@@ -126,7 +128,7 @@ jobs:
     permissions:
       contents: write
       actions: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v5
     with:
       release: ${{ needs.roc-versions.outputs.release }}
       roc-release: ${{ needs.roc-release.result == 'success' && needs.roc-versions.outputs.roc_release || '' }}

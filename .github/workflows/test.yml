@@ -19,6 +19,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The macOS legs stay on GitHub's Mac. The leak check looks at every process
+# on the machine, and our own Mac runs other repositories' browser tests too.
 jobs:
   # The checks shared by every Roc package of ours, under the compiler the
   # flake pins, which is the one the dev shell hands you: roc check, roc test,
@@ -26,7 +28,7 @@ jobs:
   # running under `nix develop`.
   test:
     name: Required
-    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v5
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
@@ -34,7 +36,7 @@ jobs:
   # one.
   roc-versions:
     name: 'Optional: look up Roc versions'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v5
 
   # What a package that spawns browsers has to prove per operating system, on
   # the newest downloaded nightly, because that is the compiler its users have:
@@ -44,7 +46,7 @@ jobs:
   latest-roc:
     name: 'Optional: latest Roc'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests

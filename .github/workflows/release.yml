@@ -44,19 +44,21 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
+# The macOS legs stay on GitHub's Mac. The leak check looks at every process
+# on the machine, and our own Mac runs other repositories' browser tests too.
 jobs:
   # Required lane.
 
   test:
     name: Required
-    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/test.yml@v5
 
   draft:
     name: Draft
     needs: test
     permissions:
       contents: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/draft-release.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/draft-release.yml@v5
 
   # The pin never moves after the tag, unlike the Roc line, which the daily
   # workflow keeps pushing forward.
@@ -81,12 +83,12 @@ jobs:
   # recommends, once, so every leg below tests the same pair.
   roc-versions:
     name: 'Optional: look up Roc versions'
-    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/resolve-versions.yml@v5
 
   latest-roc:
     name: 'Optional: latest Roc'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -97,7 +99,7 @@ jobs:
   latest-roc-other-backends:
     name: 'Optional: latest Roc, other backends'
     needs: roc-versions
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -110,7 +112,7 @@ jobs:
     name: 'Optional: recommended Roc'
     needs: roc-versions
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -122,7 +124,7 @@ jobs:
     name: 'Optional: recommended Roc, other backends'
     needs: roc-versions
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -135,7 +137,7 @@ jobs:
     name: 'Optional: Roc release'
     needs: roc-versions
     if: needs.roc-versions.outputs.roc_release != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.roc_release }}
       label: Tests
@@ -150,7 +152,7 @@ jobs:
     name: 'Optional: bundle on Roc release'
     needs: [draft, roc-versions]
     if: needs.roc-versions.outputs.roc_release != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.roc_release }}
       label: Tests
@@ -161,7 +163,7 @@ jobs:
   bundle-on-latest-roc:
     name: 'Optional: bundle on latest Roc'
     needs: [draft, roc-versions]
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.nightly }}
       label: Tests
@@ -173,7 +175,7 @@ jobs:
     name: 'Optional: bundle on recommended Roc'
     needs: [draft, roc-versions]
     if: needs.roc-versions.outputs.recommended != ''
-    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/suite.yml@v5
     with:
       roc: ${{ needs.roc-versions.outputs.recommended }}
       label: Tests
@@ -223,7 +225,7 @@ jobs:
     if: ${{ !cancelled() && needs.draft.result == 'success' && (needs.compatible-roc.outputs.roc_release != '' || needs.compatible-roc.outputs.nightly != '') }}
     permissions:
       contents: write
-    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v4
+    uses: niclas-ahden/roc-workflows/.github/workflows/name-roc.yml@v5
     with:
       release: ${{ github.ref_name }}
       roc-release: ${{ needs.compatible-roc.outputs.roc_release }}
